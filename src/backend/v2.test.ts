@@ -47,6 +47,11 @@ function makeFake(replies: Record<string, Reply> = {}): { client: OpenCodeClient
       prompt: method("session.prompt"),
       command: method("session.command"),
       switchModel: method("session.switchModel"),
+      wait: method("session.wait"),
+      revert: {
+        stage: method("session.revert.stage"),
+        clear: method("session.revert.clear"),
+      },
       form: {
         list: method("session.form.list"),
         reply: method("session.form.reply"),
@@ -491,6 +496,9 @@ describe("V2Backend write operations reject on an error status (D1)", () => {
     { name: "update", method: "session.update", run: (b) => b.session.update("ses_a", { title: "t" }) },
     { name: "create", method: "session.create", run: (b) => b.session.create({ directory: "/work/other" }) },
     { name: "fork", method: "session.fork", run: (b) => b.session.fork("ses_a") },
+    { name: "wait", method: "session.wait", run: (b) => b.session.wait("ses_a") },
+    { name: "revertStage", method: "session.revert.stage", run: (b) => b.session.revertStage("ses_a", "msg_u", { files: true }) },
+    { name: "revertClear", method: "session.revert.clear", run: (b) => b.session.revertClear("ses_a") },
     { name: "setModel", method: "session.switchModel", run: (b) => b.session.setModel("ses_a", { providerID: "p", modelID: "m" }) },
     {
       name: "replyPermission",
@@ -1305,5 +1313,71 @@ describe("V2Backend.checkLocation (location.get before session create, fork or r
     const { client } = makeFake({ "location.get": transportError() });
     const err = await new V2Backend(BASE, CWD, client).checkLocation("/x").then(() => undefined, (e: unknown) => e);
     expect(err).toBeInstanceOf(ClientError);
+  });
+});
+
+// ─── Stage 15.6: revert (/undo, /redo, /rewind) ───
+
+describe("V2Backend revert operations (Stage 15.6)", () => {
+  const user = (id: string, text: string) => ({ id, type: "user", time: { created: 1 }, text });
+  const messages = [user("msg_u1", "first"), user("msg_u2", "second"), user("msg_u3", "third")];
+
+  test("fork sends `before` when given", async () => {
+    const { client, calls } = makeFake({ "session.fork": v2Session({ id: "ses_fork" }) });
+    const backend = new V2Backend(BASE, CWD, client);
+    await backend.session.fork("ses_parent", { before: "msg_u2" });
+    expect(calls).toEqual([{ method: "session.fork", input: { sessionID: "ses_parent", before: "msg_u2" } }]);
+  });
+
+  test("revertStage sends messageID and files, and keeps the file summaries without the patches", async () => {
+    const { client, calls } = makeFake({
+      "session.revert.stage": {
+        messageID: "msg_u2",
+        files: [{ file: "a.ts", patch: "@@ ...", additions: 3, deletions: 1, status: "modified" }],
+      },
+    });
+    const backend = new V2Backend(BASE, CWD, client);
+    const files = await backend.session.revertStage("ses_a", "msg_u2", { files: false });
+    expect(calls).toEqual([{ method: "session.revert.stage", input: { sessionID: "ses_a", messageID: "msg_u2", files: false } }]);
+    expect(files).toEqual([{ file: "a.ts", additions: 3, deletions: 1, status: "modified" }]);
+  });
+
+  test("revertClear and wait call their SDK routes with the session ID", async () => {
+    const { client, calls } = makeFake({});
+    const backend = new V2Backend(BASE, CWD, client);
+    await backend.session.wait("ses_a");
+    await backend.session.revertClear("ses_a");
+    expect(calls).toEqual([
+      { method: "session.wait", input: { sessionID: "ses_a" } },
+      { method: "session.revert.clear", input: { sessionID: "ses_a" } },
+    ]);
+  });
+
+  test("toSessionRecord keeps a staged revert's boundary and file count", () => {
+    const record = toSessionRecord(
+      v2Session({ revert: { messageID: "msg_u2", files: [{ file: "a", patch: "", additions: 0, deletions: 0, status: "added" }] } }) as never,
+    );
+    expect(record.revert).toEqual({ messageID: "msg_u2", fileCount: 1 });
+  });
+
+  test("userTurns and getHistory hide the turns a staged revert covers", async () => {
+    const { client } = makeFake({
+      "session.get": v2Session({ id: "ses_a", revert: { messageID: "msg_u2" } }),
+      "message.list": { data: messages, cursor: { next: null } },
+    });
+    const backend = new V2Backend(BASE, CWD, client);
+    expect((await backend.session.userTurns("ses_a"))?.map((turn) => turn.id)).toEqual(["msg_u1"]);
+    const ops = await backend.events.getHistory("ses_a");
+    expect(ops.filter((op) => op.op === "user-input")).toEqual([{ op: "user-input", text: "first" }]);
+  });
+
+  test("getHistoryFrom renders the turns from the old boundary on (redo)", async () => {
+    const { client } = makeFake({ "message.list": { data: messages, cursor: { next: null } } });
+    const backend = new V2Backend(BASE, CWD, client);
+    const ops = await backend.events.getHistoryFrom("ses_a", "msg_u2");
+    expect(ops).toEqual([
+      { op: "user-input", text: "second" },
+      { op: "user-input", text: "third" },
+    ]);
   });
 });

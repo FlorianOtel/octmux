@@ -21,7 +21,10 @@ import {
   queryTokenUsageV2,
   scanLatestAssistantActivityV2,
   translateHistoryV2,
+  translateHistoryFromV2,
   translateMissedHistoryV2,
+  userTurnsV2,
+  visibleMessagesV2,
 } from "./v2-queries.ts";
 
 // ─── Fixture builders ───
@@ -1165,5 +1168,49 @@ describe("G2: getTokenUsage follows the newest assistant across turns (paged fet
     ];
     const backend = pagedBackend(() => messages, 2);
     expect((await backend.events.getTokenUsage("ses_1"))?.used).toBe(8500);
+  });
+});
+
+// ─── Stage 15.6: revert boundary helpers (/undo, /redo, /rewind) ───
+
+describe("visibleMessagesV2 (Stage 15.6)", () => {
+  const messages = [user("u1", "first"), assistant("a1", [text("one")]), user("u2", "second"), assistant("a2", [text("two")])];
+
+  test("no staged revert leaves the list unchanged", () => {
+    expect(visibleMessagesV2(messages, undefined)).toEqual(messages);
+  });
+
+  test("a staged revert hides its boundary message and everything after it", () => {
+    expect(visibleMessagesV2(messages, "u2").map((m) => m.id)).toEqual(["u1", "a1"]);
+  });
+
+  test("a boundary that is not in the list hides nothing", () => {
+    expect(visibleMessagesV2(messages, "u_missing")).toEqual(messages);
+  });
+});
+
+describe("userTurnsV2 (Stage 15.6)", () => {
+  test("lists user turns oldest first and skips whitespace-only text and non-user items", () => {
+    const messages = [user("u1", "first"), assistant("a1", [text("one")]), user("u_blank", "   "), user("u2", "second")];
+    expect(userTurnsV2(messages)).toEqual([
+      { id: "u1", text: "first", created: T },
+      { id: "u2", text: "second", created: T },
+    ]);
+  });
+});
+
+describe("translateHistoryFromV2 (Stage 15.6, /redo)", () => {
+  const messages = [user("u1", "first"), assistant("a1", [text("one")]), user("u2", "second"), assistant("a2", [text("two")])];
+
+  test("renders only the messages from the boundary on, with no editor-history seed", () => {
+    const { ops, renderedIDs } = translateHistoryFromV2(messages, "u2");
+    expect(renderedIDs).toEqual(["u2", "a2"]);
+    expect(ops.some((op) => op.op === "seed-history")).toBe(false);
+    expect(ops.filter((op) => op.op === "user-input")).toEqual([{ op: "user-input", text: "second" }]);
+    expect(ops.filter((op) => op.op === "block").map((op) => (op.op === "block" ? op.text : ""))).toEqual(["two"]);
+  });
+
+  test("an unknown boundary renders nothing", () => {
+    expect(translateHistoryFromV2(messages, "u_missing")).toEqual({ ops: [], renderedIDs: [] });
   });
 });

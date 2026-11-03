@@ -11,7 +11,7 @@
  */
 
 import type { SessionMessageInfo } from "@opencode/client";
-import type { HistoryOp, LatestAssistantActivity, TokenUsageSummary } from "./types.ts";
+import type { HistoryOp, LatestAssistantActivity, TokenUsageSummary, UserTurn } from "./types.ts";
 
 // ─── Stall watchdog helpers ───
 
@@ -350,6 +350,55 @@ export async function fetchHistoryV2(
   } catch {
     return [];
   }
+}
+
+// ─── Revert boundary (Stage 15.6: /undo, /redo, /rewind) ───
+
+/**
+ * The messages a staged revert leaves visible: everything before the boundary message `revertMessageID`.
+ * The server keeps the hidden messages until the revert is committed, so every client filters them itself
+ * (the OpenCode TUI's `messagesBeforeRevert` does the same). No boundary, or a boundary that is not in the
+ * list, leaves the list unchanged.
+ *
+ * @param messages        The v2 message list, oldest first.
+ * @param revertMessageID The staged revert's `messageID`, or `undefined` when no revert is staged.
+ */
+export function visibleMessagesV2(messages: SessionMessageInfo[], revertMessageID: string | undefined): SessionMessageInfo[] {
+  if (revertMessageID === undefined) return messages;
+  const boundary = messages.findIndex((message) => message.id === revertMessageID);
+  return boundary === -1 ? messages : messages.slice(0, boundary);
+}
+
+/**
+ * The user turns of a message list, oldest first, as `/undo` and `/rewind` offer them.
+ * A turn with only whitespace text is left out, as the OpenCode TUI's `/undo` does.
+ */
+export function userTurnsV2(messages: SessionMessageInfo[]): UserTurn[] {
+  const turns: UserTurn[] = [];
+  for (const message of messages) {
+    if (message.type !== "user" || message.text.trim() === "") continue;
+    turns.push({ id: message.id, text: message.text, created: message.time.created });
+  }
+  return turns;
+}
+
+/**
+ * Replay operations for the messages from `messageID` (inclusive) to the end, for `/redo`. The whole list is still
+ * passed to `translateHistoryV2`, so the compaction boundary is worked out as in a full replay. The editor-history
+ * seed is dropped: the editor already holds these prompts from the first replay or from being typed.
+ * A `messageID` that is not in the list gives `[]`.
+ *
+ * @returns The operations, and the IDs of the messages they cover (to record as rendered).
+ */
+export function translateHistoryFromV2(
+  messages: SessionMessageInfo[],
+  messageID: string,
+): { ops: HistoryOp[]; renderedIDs: string[] } {
+  const start = messages.findIndex((message) => message.id === messageID);
+  if (start === -1) return { ops: [], renderedIDs: [] };
+  const included = new Set(messages.slice(start).map((message) => message.id));
+  const ops = translateHistoryV2(messages, (message) => included.has(message.id)).filter((op) => op.op !== "seed-history");
+  return { ops, renderedIDs: [...included] };
 }
 
 // ─── Missed history (Stage 15.2, D-A fix): the resync renders only what the live stream did not ───

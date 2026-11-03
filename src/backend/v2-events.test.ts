@@ -1261,3 +1261,22 @@ describe("v2 translator: rendered-message tracking (D-A fix)", () => {
     expect(t.isRendered("msg_own_1")).toBe(false);
   });
 });
+
+// ─── Stage 15.6: revert frames ───
+
+describe("v2 translator: session.revert.* (Stage 15.6)", () => {
+  test("staged, cleared and committed map to revert-changed with the boundary when the frame carries one", () => {
+    // Shapes from the SDK types `SessionRevertStaged` (`data.revert.messageID`), `SessionRevertCleared` (no boundary)
+    // and `SessionRevertCommitted` (`data.to`).
+    const t = new V2EventTranslator();
+    const f = new Feed()
+      .durable("session.revert.staged", { revert: { messageID: "msg_u2", files: [] } }, 0)
+      .durable("session.revert.cleared", {}, 1)
+      .durable("session.revert.committed", { to: "msg_u2" }, 2);
+    expect(run(t, f.frames)).toEqual([
+      { kind: "revert-changed", sessionID: SID, state: "staged", messageID: "msg_u2" },
+      { kind: "revert-changed", sessionID: SID, state: "cleared" },
+      { kind: "revert-changed", sessionID: SID, state: "committed", messageID: "msg_u2" },
+    ]);
+  });
+});

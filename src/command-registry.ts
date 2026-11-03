@@ -56,6 +56,21 @@ export const COMMANDS: CommandSpec[] = [
     description: "fork the current session into a child",
   },
   {
+    name: "/undo",
+    usage: "/undo",
+    description: "rewind the last turn: hide it and restore the files it changed (/redo brings it back)",
+  },
+  {
+    name: "/redo",
+    usage: "/redo",
+    description: "undo the last /undo or /rewind (before the next prompt makes it permanent)",
+  },
+  {
+    name: "/rewind",
+    usage: "/rewind",
+    description: "pick an earlier turn: rewind code + conversation, conversation only, or fork from it (alias: /checkpoint)",
+  },
+  {
     name: "/resync",
     usage: "/resync",
     description: "force a full re-fetch of session state (Ctrl-R)",

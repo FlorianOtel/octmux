@@ -711,6 +711,23 @@ export class V2EventTranslator {
       case "session.compaction.failed":
         return { kind: "compaction-failed", sessionID, message: errorMessage(data, "no error detail from server") };
 
+      // ─── Revert (Stage 15.6). Durable frames from `session.revert.stage|clear|commit`, whichever client sent them. ───
+      // `staged` carries the boundary in `data.revert.messageID`, `committed` in `data.to`, `cleared` carries none.
+
+      case "session.revert.staged": {
+        const revert = isRecord(data.revert) ? data.revert : {};
+        const messageID = asString(revert.messageID);
+        return { kind: "revert-changed", sessionID, state: "staged", ...(messageID !== undefined ? { messageID } : {}) };
+      }
+
+      case "session.revert.cleared":
+        return { kind: "revert-changed", sessionID, state: "cleared" };
+
+      case "session.revert.committed": {
+        const messageID = asString(data.to);
+        return { kind: "revert-changed", sessionID, state: "committed", ...(messageID !== undefined ? { messageID } : {}) };
+      }
+
       // ─── Model (C2.4b, capture §4.3). The model bound to the session. Not the v1 foreign-client `model-switched`. ───
 
       case "session.model.selected": {

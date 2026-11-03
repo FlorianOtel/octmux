@@ -109,6 +109,21 @@ export function parseForkCommand(input: string): { handled: boolean } {
   return { handled: /^\/fork\s*$/.test(input.trim()) };
 }
 
+// Stage 15.6: `/undo` rewinds the last user turn (conversation and files), as OpenCode's own /undo does.
+export function parseUndoCommand(input: string): { handled: boolean } {
+  return { handled: /^\/undo\s*$/.test(input.trim()) };
+}
+
+// Stage 15.6: `/redo` drops a staged revert, so the hidden turns and the files come back.
+export function parseRedoCommand(input: string): { handled: boolean } {
+  return { handled: /^\/redo\s*$/.test(input.trim()) };
+}
+
+// Stage 15.6: `/rewind` opens the turn picker (Claude Code-style rewind, alias `/checkpoint`).
+export function parseRewindCommand(input: string): { handled: boolean } {
+  return { handled: /^\/(?:rewind|checkpoint)\s*$/.test(input.trim()) };
+}
+
 export function parseResyncCommand(input: string): { handled: boolean } {
   return { handled: /^\/resync\s*$/.test(input.trim()) };
 }

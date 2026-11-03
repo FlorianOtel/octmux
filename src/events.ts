@@ -70,5 +70,9 @@ export type ReplEvent =
   | { kind: "model-selected"; sessionID: string; providerID: string; modelID: string }
   // Internal (v2 translator): a durable `seq` gap was detected, so app.tsx runs an incremental resync
   // (getMissedHistory) that renders only the missed messages and clears nothing (§4.11).
-  | { kind: "resync-needed"; sessionID: string };
+  | { kind: "resync-needed"; sessionID: string }
+  // Stage 15.6: a revert was staged, cleared (redo) or committed on the session (v2 `session.revert.*`).
+  // `messageID` is the boundary user message; it is set for `staged` and `committed`. app.tsx uses it to
+  // follow a revert made by another client (OpenCode TUI or Desktop) and to keep the revert banner current.
+  | { kind: "revert-changed"; sessionID: string; state: "staged" | "cleared" | "committed"; messageID?: string };
 

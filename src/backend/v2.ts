@@ -40,6 +40,7 @@ import type {
   PermissionDecision,
   ProviderCatalog,
   ProviderModelEntry,
+  RevertedFile,
   SessionRecord,
 } from "./types.ts";
 import { isSessionDescendantV2, type AncestryCache, type SessionParentLookup } from "./v2-ancestry.ts";
@@ -50,6 +51,9 @@ import {
   queryHasPendingToolCallsV2,
   queryLatestAssistantActivityV2,
   queryTokenUsageV2,
+  translateHistoryFromV2,
+  userTurnsV2,
+  visibleMessagesV2,
 } from "./v2-queries.ts";
 
 /**
@@ -176,6 +180,10 @@ export function toSessionRecord(info: SessionInfo): SessionRecord {
     title: info.title ?? "",
     time: { updated: info.time.updated },
     ...(info.model !== undefined ? { model: { providerID: info.model.providerID, id: info.model.id } } : {}),
+    // Stage 15.6: a staged revert. Only the boundary and the restored-file count are kept.
+    ...(info.revert !== undefined
+      ? { revert: { messageID: info.revert.messageID, fileCount: info.revert.files?.length ?? 0 } }
+      : {}),
   };
 }
 
@@ -339,9 +347,50 @@ export class V2Backend implements Backend {
 
       // Fork. v2 `session.fork` takes only `sessionID` (and `before`). It has no `directory` input,
       // so `options.directory` cannot be honoured. The fork keeps the parent's location. See the C2.3a report.
-      fork: async (sessionID) => {
-        const forked = await this.write(() => this.client.session.fork({ sessionID }));
+      // Stage 15.6: `before` (a user message ID) is sent only when given. The child then holds only the
+      // history before that message (`/rewind` "fork from here").
+      fork: async (sessionID, options) => {
+        const before = options?.before;
+        const forked = await this.write(() =>
+          this.client.session.fork({ sessionID, ...(before !== undefined ? { before } : {}) }),
+        );
         return toSessionRecord(forked);
+      },
+
+      // --- Stage 15.6: revert (`/undo`, `/redo`, `/rewind`). Write operations: an error status rejects. ---
+      // Server semantics: packages/core/src/session/revert.ts in the OpenCode repo. `stage` hides the boundary
+      // message and everything after it, and (unless `files: false`) restores the files changed after it.
+      // `clear` undoes the stage. The next prompt or compaction commits a staged revert on the server side.
+
+      // SDK `session.wait`. Settles the session's running work. `revert.stage` refuses a busy session.
+      wait: async (sessionID) => {
+        await this.write(() => this.client.session.wait({ sessionID }));
+      },
+
+      // SDK `session.revert.stage`. Only the file summaries are kept from the response; the patches are dropped.
+      revertStage: async (sessionID, messageID, options) => {
+        const staged = await this.write(() =>
+          this.client.session.revert.stage({ sessionID, messageID, files: options.files }),
+        );
+        return (staged.files ?? []).map(
+          (file): RevertedFile => ({
+            file: file.file,
+            additions: file.additions,
+            deletions: file.deletions,
+            status: file.status,
+          }),
+        );
+      },
+
+      // SDK `session.revert.clear`.
+      revertClear: async (sessionID) => {
+        await this.write(() => this.client.session.revert.clear({ sessionID }));
+      },
+
+      // The visible user turns, read through the revert-aware fetcher. `undefined` when the fetch failed.
+      userTurns: async (sessionID) => {
+        const messages = await this.fetchVisibleMessages(sessionID);
+        return messages === undefined ? undefined : userTurnsV2(messages);
       },
 
       // --- Void-style write operations. An error status rejects (see `BackendSession`). ---
@@ -411,10 +460,25 @@ export class V2Backend implements Backend {
       getTokenUsage: (sessionID) =>
         queryTokenUsageV2((id) => this.fetchMessages(id), (id) => this.fetchChildren(id), sessionID),
       // D-A fix: every message the replay returns is recorded as rendered, so a later resync does not render it again.
+      // Stage 15.6: the fetcher hides the messages a staged revert covers, so a replay shows what the server's
+      // own clients show.
       getHistory: (sessionID) =>
-        fetchHistoryV2((id) => this.fetchMessages(id), sessionID, (messages) =>
+        fetchHistoryV2((id) => this.fetchVisibleMessages(id), sessionID, (messages) =>
           this.translator.markRendered(messages.map((message) => message.id)),
         ),
+
+      // Stage 15.6: `/redo`. The full message list is read (the revert has just been cleared), and only the part
+      // from the old boundary on is rendered. Best-effort, as the replay is.
+      getHistoryFrom: async (sessionID, messageID) => {
+        try {
+          const messages = (await this.fetchMessages(sessionID)) ?? [];
+          const { ops, renderedIDs } = translateHistoryFromV2(messages, messageID);
+          this.translator.markRendered(renderedIDs);
+          return ops;
+        } catch {
+          return [];
+        }
+      },
 
       // D-A fix: the resync path. Renders only the complete messages the translator has not rendered, and records them.
       // The predicate returns true when the item is already shown or suppressed, so the item is skipped.
@@ -424,7 +488,8 @@ export class V2Backend implements Backend {
       // (`isCompleteRenderable(...) && !isRendered(...)`, v2-queries.ts), so an in-flight item is never claimed.
       // Other kinds use `isRendered`, which is side-effect free. `message.text` is a required string on user items.
       getMissedHistory: async (sessionID) => {
-        const missed = await fetchMissedHistoryV2((id) => this.fetchMessages(id), sessionID, (message) =>
+        // Stage 15.6: revert-aware fetcher, so a resync does not render messages a staged revert hides.
+        const missed = await fetchMissedHistoryV2((id) => this.fetchVisibleMessages(id), sessionID, (message) =>
           message.type === "user"
             ? this.translator.claimUserItem(message.id, message.text)
             : this.translator.isRendered(message.id),
@@ -462,6 +527,20 @@ export class V2Backend implements Backend {
       ),
     );
     return outcome.ok ? outcome.value : undefined;
+  }
+
+  /**
+   * Stage 15.6: `fetchMessages` minus the messages a staged revert hides (see `visibleMessagesV2`). The session
+   * record is read first for its `revert` boundary. When that read fails, no boundary is applied.
+   *
+   * NOT part of the `Backend` seam. Resolves `undefined` when the message fetch fails.
+   */
+  async fetchVisibleMessages(sessionID: string): Promise<SessionMessageInfo[] | undefined> {
+    const session = await attempt(() => this.client.session.get({ sessionID }));
+    // `?.` on the value too: a session read that yields no record must not stop the message fetch.
+    const revertMessageID = session.ok ? session.value?.revert?.messageID : undefined;
+    const messages = await this.fetchMessages(sessionID);
+    return messages === undefined ? undefined : visibleMessagesV2(messages, revertMessageID);
   }
 
   /**

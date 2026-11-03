@@ -7,7 +7,7 @@ import type { ReplEvent } from "./events.ts";
 import { mintUserMessageID } from "./message-id.ts";
 import { applyHistory, type HistoryOp } from "./replay.ts";
 import { formatLine } from "./blocks.ts";
-import { parseShowCommand, parseBlockOutputCommand, parseExitCommand, parseRenameCommand, parseModelCommand, parseHelpCommand, parseNewCommand, parseCompactCommand, parseSessionsCommand, parseForkCommand, parseResyncCommand } from "./commands.ts";
+import { parseShowCommand, parseBlockOutputCommand, parseExitCommand, parseRenameCommand, parseModelCommand, parseHelpCommand, parseNewCommand, parseCompactCommand, parseSessionsCommand, parseForkCommand, parseResyncCommand, parseUndoCommand, parseRedoCommand, parseRewindCommand } from "./commands.ts";
 import type { Renderer } from "./renderer/types.ts";
 import { loadTogglesConfig, getToggleDefaults, rendererGateKey, type ToggleBinding } from "./config.ts";
 import { PromptInput } from "./components/PromptInput.tsx";
@@ -21,17 +21,23 @@ import { FormModal } from "./components/FormModal.tsx";
 import { advanceForm, INITIAL_FORM_PROGRESS, type FormProgress } from "./components/form-state.ts";
 import { formatCompactionFailedLine, formatRetryLine, generatingStartAfterMessageCompleted, isNewRetryAttempt } from "./turn-status.ts";
 import { ResyncGate, decideResync, shouldEndCompacting } from "./resync-gate.ts";
-import type { BackendForm } from "./backend/types.ts";
+import type { BackendForm, UserTurn } from "./backend/types.ts";
 import { SubprocessStatus } from "./components/SubprocessStatus.tsx";
 import { ModelPickerModal, type ModelPickerItem } from "./components/ModelPickerModal.tsx";
 import { CompactingModal } from "./components/CompactingModal.tsx";
 import { SessionPickerModal, type SessionPickerItem } from "./components/SessionPickerModal.tsx";
+import { RewindPickerModal, type RewindAction } from "./components/RewindPickerModal.tsx";
+import { formatForeignRevertLine, formatRedoLine, formatRevertBanner, formatRevertStagedLines } from "./revert-format.ts";
 import { SlashCompletionOverlay } from "./components/SlashCompletionOverlay.tsx";
 import { ToggleStatusLine } from "./components/ToggleStatusLine.tsx";
 import { expandCommands, setServerCommands } from "./command-registry.ts";
 import { fetchGitBranch, getContextWindow, getToolCallSupport, getDefaultModel, prettyModelName, contextLabel, validateModel, deriveProjectName, abandonHint, formatRunEnded } from "./utils/formatters.ts";
 
 const TOGGLES_CONFIG = loadTogglesConfig();
+
+// Stage 15.6: /undo, /rewind and fork-from-turn put the undone prompt back into the editor, but only up to this
+// size. Loading a large buffer from an input handler can leave the input unresponsive (project memory, reconciler note).
+const MAX_RESTORED_PROMPT_CHARS = 4000;
 
 type QuestionType = {
   question: string;
@@ -175,11 +181,28 @@ export function App(props: AppProps) {
   const [opencodeCommands, setOpencodeCommands] = useState<Map<string, CommandInfo>>(new Map());
   const [isCompacting, setIsCompacting] = useState(false);
   const [sessionPicker, setSessionPicker] = useState<{ items: SessionPickerItem[]; idx: number } | null>(null);
+  // Stage 15.6: the /rewind picker. Holds the visible user turns, newest first, while the picker is open.
+  const [rewindPicker, setRewindPicker] = useState<UserTurn[] | null>(null);
+  // Stage 15.6: the staged revert of the current session (null when none). The state drives the banner above the
+  // prompt. The ref is the same value, read synchronously by the revert-event handler to tell octmux's own revert
+  // echoes from a revert made by another client. Always set both through `setRevertState`.
+  const [revertState, setRevertStateValue] = useState<{ messageID: string; fileCount: number } | null>(null);
+  const revertRef = useRef<{ messageID: string; fileCount: number } | null>(null);
+  const setRevertState = useCallback((value: { messageID: string; fileCount: number } | null) => {
+    revertRef.current = value;
+    setRevertStateValue(value);
+  }, []);
+  // Stage 15.6: true while octmux itself is running a /undo, /redo or /rewind. The server's `session.revert.*`
+  // echo can arrive before the HTTP reply, so the event handler ignores revert frames while this is set.
+  const localRevertPendingRef = useRef(false);
+  // Stage 15.6: handler for `revert-changed` events. Assigned on every render (see the effect below), like
+  // runResyncRef, so it always sees the current renderer, editor and backend.
+  const revertEventRef = useRef<((ev: Extract<ReplEvent, { kind: "revert-changed" }>) => Promise<void>) | null>(null);
   // The form is "active" (visible, takes keys, disables the prompt) only while no other modal owns the keys:
   // no permission, question, model picker, session picker or compaction modal. A form asked while one of those
   // is open stays in `form` state. It shows when that modal closes, because the form is not dropped here.
   // This keeps each modal's own key path (PromptInput and the picker's useInput) working.
-  const formActive = !!form && !permission && !question && !modelPicker && !sessionPicker && !isCompacting;
+  const formActive = !!form && !permission && !question && !modelPicker && !sessionPicker && !rewindPicker && !isCompacting;
   // Stage 9.1 (Piece 2B, revised): current sub-question index, owned by app.tsx
   // so handleSubmit can track the current sub-question index during multi-Q collection.
   const [currentSubIdx, setCurrentSubIdx] = useState<number>(0);
@@ -652,7 +675,7 @@ export function App(props: AppProps) {
     editor.on("changed", recompute);
     recompute();
     return () => editor.off("changed", recompute);
-  }, [editor, opencodeCommands, isCompacting, sessionPicker]);
+  }, [editor, opencodeCommands, isCompacting, sessionPicker, rewindPicker]);
 
   // Fetch and update token usage from the latest assistant message in a session,
   // and sum running cost from all assistant messages in the session + child sessions.
@@ -1005,6 +1028,10 @@ export function App(props: AppProps) {
         else if (ev.kind === "resync-needed") {
           if (ev.sessionID === sessionIDRef.current) void runResyncRef.current?.();
         }
+        // Stage 15.6: a revert was staged, cleared or committed. See the revert-event handler below.
+        else if (ev.kind === "revert-changed") {
+          if (ev.sessionID === sessionIDRef.current) void revertEventRef.current?.(ev);
+        }
       } catch (err) {
         renderer.commitError(`[renderer error] ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -1083,6 +1110,8 @@ export function App(props: AppProps) {
     (async () => {
       try {
         const sess = await props.backend.session.get(sessionID);
+        // Stage 15.6: a revert staged earlier (by octmux or another client) shows its banner after a resume.
+        setRevertState(sess?.revert ?? null);
         if (sess?.model) {
           setActiveModel({ providerID: sess.model.providerID, modelID: sess.model.id });
         } else {
@@ -1101,7 +1130,7 @@ export function App(props: AppProps) {
       await refreshTokenUsage(sessionID);
       await runReplay(sessionID);
     })();
-  }, [props.backend, sessionID, refreshTokenUsage, runReplay, renderer]);
+  }, [props.backend, sessionID, refreshTokenUsage, runReplay, renderer, setRevertState]);
 
   // SSE loop with reconnect: thin translation layer — all rendering delegated to renderer.
   // Stage 4.5.3: wrapped in try/catch with exponential backoff reconnect (1s → 30s cap).
@@ -1231,6 +1260,7 @@ export function App(props: AppProps) {
         setCurrentSubIdx(0);
         setModelPicker(null);
         setSessionPicker(null);
+        setRewindPicker(null);
         setIsCompacting(false);
         renderer.commitSystemMessage("Interrupted: What next?");
         return;
@@ -1314,6 +1344,7 @@ export function App(props: AppProps) {
     setIsCompacting(false);
     setTokenUsage(null);
     setRunningCost(0);
+    setRevertState(null); // Stage 15.6: the new session's own revert (if any) is read by the startup effect.
     setSessionID(newID);
     try {
       const sess = await props.backend.session.get(newID);
@@ -1331,7 +1362,7 @@ export function App(props: AppProps) {
     renderer.commitSystemMessage(banner);
     await refreshTokenUsage(newID);
     await runReplay(newID);
-  }, [isGenerating, sessionID, props.backend, renderer, refreshTokenUsage, runReplay]);
+  }, [isGenerating, sessionID, props.backend, renderer, refreshTokenUsage, runReplay, setRevertState]);
 
   const handleResync = useCallback(async () => {
     // Ctrl-R / /resync triggers the guarded reconciler (see lines 166–244).
@@ -1340,6 +1371,131 @@ export function App(props: AppProps) {
     await runReconcilerPassRef.current?.();
     await refreshTokenUsage(sessionIDRef.current);
   }, [refreshTokenUsage]);
+
+  // ─── Stage 15.6: rewind (/undo, /redo, /rewind) on top of OpenCode's revert API ───
+  //
+  // The server does the work (packages/core/src/session/revert.ts in the OpenCode repo): `revert.stage` hides a user
+  // turn and everything after it and restores the files the agent changed since; `revert.clear` undoes that; the
+  // next prompt or compaction commits it (deletes the hidden turns for good). octmux's scrollback is append-only,
+  // so octmux prints a marker instead of erasing the hidden turns, and shows a banner while the revert is staged.
+
+  /**
+   * Stages a revert to `turn`. Mirrors the OpenCode TUI's /undo: interrupt, wait until the session has settled
+   * (the server refuses to stage on a busy session), then stage. The undone prompt is put back into the editor.
+   *
+   * @param turn        The user turn to rewind to. It and every later turn get hidden.
+   * @param withFiles   true: also restore the files. false: conversation only.
+   * @param hiddenTurns How many visible turns this hides, for the marker.
+   */
+  const stageRevert = useCallback(async (turn: UserTurn, withFiles: boolean, hiddenTurns: number) => {
+    const sid = sessionIDRef.current;
+    localRevertPendingRef.current = true;
+    try {
+      // octmux's own queued prompts would be sent as soon as the session is idle, and that would commit the
+      // revert at once. They belong to the turns being rewound, so they are dropped.
+      if (pendingQueueRef.current.length > 0) {
+        pendingQueueRef.current = [];
+        setPendingQueue([]);
+        renderer.commitSystemMessage("queued prompts dropped by the rewind");
+      }
+      await props.backend.session.abort(sid);
+      await props.backend.session.wait(sid);
+      const files = await props.backend.session.revertStage(sid, turn.id, { files: withFiles });
+      // The operator may have switched sessions meanwhile. The revert is staged anyway; only the display is skipped.
+      if (sid !== sessionIDRef.current) return;
+      setRevertState({ messageID: turn.id, fileCount: files.length });
+      for (const line of formatRevertStagedLines(turn.text, hiddenTurns, files, withFiles)) {
+        renderer.commitSystemMessage(line);
+      }
+      // As in the OpenCode TUI and Desktop App: the undone prompt comes back for editing. A very large prompt is
+      // not loaded, because loading a big buffer from an input handler can wedge the input (see project memory).
+      if (turn.text.length <= MAX_RESTORED_PROMPT_CHARS) editor.loadText(turn.text);
+    } catch (err) {
+      renderer.commitSystemMessage(`rewind failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      localRevertPendingRef.current = false;
+    }
+  }, [props.backend, renderer, editor, setRevertState]);
+
+  /**
+   * Drops the staged revert (/redo) and renders the turns it had hidden. The editor is left alone, as in the
+   * OpenCode TUI. When octmux has no revert on record, the server's session record is asked, so a revert staged
+   * from another client can be redone too.
+   */
+  const redoRevert = useCallback(async () => {
+    const sid = sessionIDRef.current;
+    localRevertPendingRef.current = true;
+    try {
+      const current = revertRef.current ?? (await props.backend.session.get(sid))?.revert ?? null;
+      if (current === null) {
+        renderer.commitSystemMessage("nothing to redo");
+        return;
+      }
+      await props.backend.session.revertClear(sid);
+      if (sid !== sessionIDRef.current) return;
+      setRevertState(null);
+      renderer.commitSystemMessage(formatRedoLine());
+      applyHistory(renderer, editor, await props.backend.events.getHistoryFrom(sid, current.messageID));
+    } catch (err) {
+      renderer.commitSystemMessage(`/redo failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      localRevertPendingRef.current = false;
+    }
+  }, [props.backend, renderer, editor, setRevertState]);
+
+  // The `revert-changed` handler. octmux's own reverts are already shown by stageRevert / redoRevert, so their echoes
+  // are skipped: either the local operation is still running, or the boundary already matches. What is left is a
+  // revert made by another client (OpenCode TUI or Desktop App) on the same session.
+  useEffect(() => {
+    revertEventRef.current = async (ev) => {
+      if (localRevertPendingRef.current) return;
+      const sid = ev.sessionID;
+      // The hidden turns are now deleted (the next prompt or a compaction committed them). Only the banner changes.
+      if (ev.state === "committed") {
+        setRevertState(null);
+        return;
+      }
+      if (ev.state === "staged") {
+        if (revertRef.current !== null && revertRef.current.messageID === ev.messageID) return;
+        // The frame has no file count, so the session record is read for it.
+        const sess = await props.backend.session.get(sid).catch(() => undefined);
+        if (sid !== sessionIDRef.current) return;
+        setRevertState(sess?.revert ?? (ev.messageID !== undefined ? { messageID: ev.messageID, fileCount: 0 } : null));
+        renderer.commitSystemMessage(formatForeignRevertLine("staged"));
+        return;
+      }
+      // Cleared from another client: render the turns that come back, as /redo does.
+      const previous = revertRef.current;
+      if (previous === null) return;
+      setRevertState(null);
+      renderer.commitSystemMessage(formatForeignRevertLine("cleared"));
+      const ops = await props.backend.events.getHistoryFrom(sid, previous.messageID).catch((): HistoryOp[] => []);
+      if (sid === sessionIDRef.current) applyHistory(renderer, editor, ops);
+    };
+  });
+
+  /** /rewind picker result. `rewindPicker` holds the turns newest first, so the hidden count is the index + 1. */
+  const handleRewindSelect = useCallback(async (turn: UserTurn, action: RewindAction) => {
+    const turns = rewindPicker ?? [];
+    setRewindPicker(null);
+    if (action === "fork") {
+      try {
+        const forked = await props.backend.session.fork(sessionIDRef.current, { before: turn.id });
+        const parentID = sessionIDRef.current;
+        const childID = forked!.id;
+        await switchSession(childID, `forked session from an earlier turn (child: ${childID.slice(0, 8)}, parent: ${parentID.slice(0, 8)})`);
+        // As in the OpenCode TUI's fork dialog: the prompt of the turn forked from is ready to edit and resend.
+        if (turn.text.length <= MAX_RESTORED_PROMPT_CHARS) editor.loadText(turn.text);
+      } catch (err) {
+        renderer.commitSystemMessage(`fork failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return;
+    }
+    const hiddenTurns = Math.max(1, turns.findIndex((t) => t.id === turn.id) + 1);
+    await stageRevert(turn, action === "code", hiddenTurns);
+  }, [rewindPicker, props.backend, switchSession, editor, renderer, stageRevert]);
+
+  const handleRewindCancel = useCallback(() => { setRewindPicker(null); }, []);
 
   const handleQuestion = useCallback(async (answers: string[][]) => {
     if (!question) return;
@@ -1463,6 +1619,39 @@ export function App(props: AppProps) {
       } catch (err) {
         renderer.commitSystemMessage(`/fork failed: ${err instanceof Error ? err.message : String(err)}`);
       }
+      return;
+    }
+    // Stage 15.6: /undo — rewind the last visible turn, code and conversation (OpenCode's own /undo).
+    const undoResult = parseUndoCommand(text);
+    if (undoResult.handled) {
+      // Local-only command: no SSE user message is emitted, so no message ID is minted or recorded.
+      renderer.commitUserInput(text);
+      const turns = await props.backend.session.userTurns(sessionID).catch(() => undefined);
+      const last = turns?.at(-1);
+      if (last === undefined) {
+        renderer.commitSystemMessage(turns === undefined ? "/undo failed: could not read the session's messages" : "nothing to undo");
+        return;
+      }
+      await stageRevert(last, true, 1);
+      return;
+    }
+    // Stage 15.6: /redo — drop the staged revert.
+    const redoResult = parseRedoCommand(text);
+    if (redoResult.handled) {
+      // Local-only command: no SSE user message is emitted, so no message ID is minted or recorded.
+      renderer.commitUserInput(text);
+      await redoRevert();
+      return;
+    }
+    // Stage 15.6: /rewind (alias /checkpoint) — pick a turn, then what to do with it (RewindPickerModal).
+    const rewindResult = parseRewindCommand(text);
+    if (rewindResult.handled) {
+      // Local-only command: no SSE user message is emitted, so no message ID is minted or recorded.
+      renderer.commitUserInput(text);
+      const turns = await props.backend.session.userTurns(sessionID).catch(() => undefined);
+      if (turns === undefined) { renderer.commitSystemMessage("/rewind failed: could not read the session's messages"); return; }
+      if (turns.length === 0) { renderer.commitSystemMessage("nothing to rewind"); return; }
+      setRewindPicker([...turns].reverse());
       return;
     }
     // /resync — force a full re-fetch of session state (Stage 4.5.3)
@@ -1822,7 +2011,15 @@ export function App(props: AppProps) {
           onCancel={handleSessionCancel}
         />
       )}
-      {slashCompletion && !permission && !question && !formActive && !modelPicker && !isCompacting && !sessionPicker && (
+      {rewindPicker && !isCompacting && (
+        <RewindPickerModal
+          turns={rewindPicker}
+          maxVisible={pickerMaxVisible}
+          onSelect={handleRewindSelect}
+          onCancel={handleRewindCancel}
+        />
+      )}
+      {slashCompletion && !permission && !question && !formActive && !modelPicker && !isCompacting && !sessionPicker && !rewindPicker && (
         <SlashCompletionOverlay
           candidates={slashCompletion.candidates}
           selectedIdx={slashCompletion.selectedIdx}
@@ -1834,13 +2031,14 @@ export function App(props: AppProps) {
       )}
       <Box ref={chromeRef} flexDirection="column" marginBottom={0}>
         <SubprocessStatus thinking={procTimes.thinking} tools={procTimes.tools} generating={procTimes.generating} />
+        {revertState && <Text color="yellow" dimColor>{formatRevertBanner(revertState.fileCount)}</Text>}
         {pendingQueue.length > 0 && (
           <Text color="yellow" dimColor>
             {pendingQueue.length} message{pendingQueue.length !== 1 ? "s" : ""} queued — will send when done
           </Text>
         )}
         <Rule title={sessionLabel} width={w} align="right" />
-        <PromptInput editor={editor} disabled={!!permission || !!modelPicker || isCompacting || !!sessionPicker || formActive} overlayOpen={!!slashCompletion} onSubmit={handleSubmit} onCyclePermMode={cyclePermMode} onHelp={triggerHelp} onToggleTools={() => toggleGate("tools-output")} onToggleThinking={() => toggleGate("thinking-output")} onResync={handleResync} onRedraw={props.onRedraw} setPasteCallback={props.setPasteCallback} />
+        <PromptInput editor={editor} disabled={!!permission || !!modelPicker || isCompacting || !!sessionPicker || !!rewindPicker || formActive} overlayOpen={!!slashCompletion} onSubmit={handleSubmit} onCyclePermMode={cyclePermMode} onHelp={triggerHelp} onToggleTools={() => toggleGate("tools-output")} onToggleThinking={() => toggleGate("thinking-output")} onResync={handleResync} onRedraw={props.onRedraw} setPasteCallback={props.setPasteCallback} />
         <Rule width={w} />
         <StatusLine
           modelLabel={

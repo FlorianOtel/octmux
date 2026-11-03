@@ -88,7 +88,25 @@ export type SessionRecord = {
   time: { updated: number };
   /** Model bound to the session. Read by session switch, `/model` and the orchestra watcher. */
   model?: { providerID: string; id: string };
+  /**
+   * Stage 15.6: a staged (not yet committed) revert. `messageID` is the user message the session was
+   * rewound to: it and every later message are hidden until `/redo` restores them or the next prompt
+   * deletes them. `fileCount` is the number of files the revert restored. Absent when no revert is staged.
+   */
+  revert?: { messageID: string; fileCount: number };
 };
+
+/**
+ * Stage 15.6: one user turn of a session, as `/undo` and `/rewind` list them. `text` is the prompt the
+ * operator typed. `created` is the epoch-ms creation time.
+ */
+export type UserTurn = { id: string; text: string; created: number };
+
+/**
+ * Stage 15.6: one file restored by a revert. Mirrors the SDK `FileDiffInfo` without its `patch` text,
+ * which octmux does not show.
+ */
+export type RevertedFile = { file: string; additions: number; deletions: number; status: "added" | "deleted" | "modified" };
 
 /**
  * Session-scoped operations, with flat named arguments.
@@ -129,8 +147,37 @@ export interface BackendSession {
 
   /**
    * Forks a session into a child. `directory` is sent only when given.
+   * Stage 15.6: `before` is a user message ID. The child then holds only the history before that message.
    */
-  fork(sessionID: string, options?: { directory?: string }): Promise<SessionRecord | undefined>;
+  fork(sessionID: string, options?: { directory?: string; before?: string }): Promise<SessionRecord | undefined>;
+
+  /**
+   * Stage 15.6: waits until the session's running work has settled. Used after `abort`, because the
+   * server refuses to stage a revert on a busy session. Write method: an error status rejects.
+   */
+  wait(sessionID: string): Promise<void>;
+
+  /**
+   * Stage 15.6: stages a revert to user message `messageID` ("soft" rewind). That message and everything
+   * after it are hidden. When `files` is true, the files the agent changed after that point are restored
+   * to their earlier content. When `files` is false, only the conversation is rewound.
+   * Nothing is deleted until the next prompt (or `/compact`), which the server turns into a commit.
+   * Resolves with the files the revert restored. Write method: an error status rejects.
+   */
+  revertStage(sessionID: string, messageID: string, options: { files: boolean }): Promise<RevertedFile[]>;
+
+  /**
+   * Stage 15.6: drops a staged revert ("redo"). The hidden messages come back and the files are put
+   * back as they were before the revert. Write method: an error status rejects.
+   */
+  revertClear(sessionID: string): Promise<void>;
+
+  /**
+   * Stage 15.6: the user turns that are visible, oldest first. A staged revert hides its boundary
+   * message and everything after it, so those turns are left out. Turns with empty text are left out.
+   * Resolves `undefined` when the messages cannot be fetched.
+   */
+  userTurns(sessionID: string): Promise<UserTurn[] | undefined>;
 
   /** Renames a session. */
   update(sessionID: string, options: { title: string }): Promise<void>;
@@ -228,6 +275,13 @@ export interface BackendEvents {
    * and clears nothing. Fetch errors yield `[]`.
    */
   getMissedHistory(sessionID: string): Promise<HistoryOp[]>;
+
+  /**
+   * Stage 15.6: replay operations for the messages from `messageID` (inclusive) to the end, without the
+   * editor-history seed. Used by `/redo`, which renders the turns a staged revert had hidden. The messages
+   * are recorded as rendered, as `getHistory` does. Fetch errors yield `[]`.
+   */
+  getHistoryFrom(sessionID: string, messageID: string): Promise<HistoryOp[]>;
 
   /** Clears all event-pipeline state (called on session switch and reset). */
   resetEventState(): void;

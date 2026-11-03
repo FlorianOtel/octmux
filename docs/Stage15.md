@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Opus 5.5)
-updated_at: 2026-10-18--19-18
+updated_at: 2026-11-03--18-47
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -34,6 +34,7 @@ The seam is the `Backend` interface in `src/backend/types.ts`. Sub-stages:
 | 15.4 | Client-only boundary: orchestra state, model names and command names over the API | shipped |
 | 15.5 | Remove OpenCode v1 support: `V1Backend` and the v1 modules deleted; a v1 server is a hard startup error | shipped |
 | 15.5.1 | Remove the inert user-turn debouncer and `classifyUserTurn` | shipped |
+| 15.6 | Rewind: `/undo`, `/redo`, `/rewind` (alias `/checkpoint`) on OpenCode's `session.revert` API | shipped |
 
 `V2Backend` (see "Native v2 backend" below) is the only backend. The limits are listed under
 "Known limits" below.
@@ -387,6 +388,8 @@ frame to one or more `ReplEvent`s, and returns `null` for frames octmux does not
   `server.directoryMap`, with a server-side location check before any session is used.
 - `/api/provider` is never called.
 - octmux is v2-only (Stage 15.5). Known limits are listed above.
+- Rewind (Stage 15.6): `/undo`, `/redo` and `/rewind` stage and clear reverts through the server's
+  `session.revert` API, and follow reverts made by other clients.
 
 ---
 
@@ -761,3 +764,55 @@ both sides; octmux has no open work on it. The octmux changes:
   reset on session switch). Foreign user turns still render through `foreign-user-turn`.
 - `bun test src/`: 668 pass, 0 fail (from 677; the 9 debouncer tests are gone). `tsc --noEmit`: 47
   pre-existing errors, none new.
+
+### 2026-11-03--18-47 — Stage 15.6 — Rewind: `/undo`, `/redo`, `/rewind`
+**Implemented by:** Claude Code (Claude Opus 5.5) — 2026-11-03--18-47
+**Commit(s):** `<pending>`
+
+- Question asked: does OpenCode have an equivalent of Claude Code's `/rewind`? It does, on the server side.
+  The v2 API has `session.revert.stage|clear|commit` (OpenCode repo `packages/core/src/session/revert.ts`,
+  `projector.ts`), and the OpenCode TUI and Desktop App already offer `/undo`, `/redo`, revert-to-message
+  and fork-from-message. octmux had none of these. Nothing is needed in the Desktop App.
+- Server semantics octmux relies on:
+  - `stage` hides the boundary user message and every later one, and (unless `files: false`) restores the
+    files the agent changed since. It uses per-step git snapshots. It refuses a busy session.
+  - `clear` undoes the stage, including the files.
+  - The next prompt or compaction commits a staged revert, which deletes the hidden messages for good.
+  - The hidden messages stay in `message.list` until the commit, so every client filters them itself.
+- New commands (`src/commands.ts`, `src/command-registry.ts`, handlers in `src/app.tsx`):
+  - `/undo` rewinds the last visible turn, code and conversation.
+  - `/redo` clears the staged revert and renders the turns that come back.
+  - `/rewind` (alias `/checkpoint`) opens `src/components/RewindPickerModal.tsx`. It lists the turns newest
+    first, then offers: rewind code and conversation, rewind conversation only (`files: false`), or fork a
+    new session from before that turn (`session.fork({before})`).
+  - No "code only" choice is offered: the server cannot restore files without hiding the turns.
+- Flow: interrupt, then `session.wait`, then `revert.stage`. This is the OpenCode TUI's own order. octmux's local
+  prompt queue is dropped first, because sending a queued prompt would commit the revert at once. The undone prompt
+  goes back into the editor, up to 4000 characters.
+- Display: the scrollback is append-only, so a rewind prints a marker instead of erasing turns. The marker names
+  the turns hidden and the files restored, with `+/-` counts (`src/revert-format.ts`). A yellow banner stays
+  above the prompt while a revert is staged.
+- Backend seam (`src/backend/types.ts`, `src/backend/v2.ts`, `src/backend/v2-queries.ts`):
+  - New: `session.wait`, `revertStage`, `revertClear` and `userTurns`. `fork` takes `before`.
+    `SessionRecord.revert` is `{messageID, fileCount}`. `events.getHistoryFrom` renders a slice for `/redo`.
+  - `getHistory` and `getMissedHistory` read through `fetchVisibleMessages`. That fetcher drops the messages a
+    staged revert hides (`visibleMessagesV2`), so a resume or a resync does not show them.
+- Events: `session.revert.staged|cleared|committed` map to the new `revert-changed` ReplEvent
+  (`src/backend/v2-events.ts`).
+  - octmux's own echoes are skipped. Either `localRevertPendingRef` is set, or the boundary already matches.
+  - A revert made from the OpenCode TUI or Desktop App on the same session is announced. A clear from those
+    clients re-renders the restored turns.
+  - `committed` clears the banner.
+- Known limits:
+  - Only edits captured by OpenCode's snapshots revert. Shell side effects and files outside the project do not.
+  - A conversation-only rewind stacked on an earlier code rewind puts that earlier rewind's files back. This is
+    server behaviour (`stage` first restores the previous revert's files).
+  - Turns with the same opening words look alike in the picker.
+- Verification:
+  - `bun test src/`: 693 pass, 0 fail (from 668). `tsc --noEmit`: no new errors.
+  - Live probe against the running server, through `V2Backend`, in a scratch git repo, on sessions it created
+    and then deleted: 16/16 checks passed. Covered: undo restores the file, redo restores it again,
+    conversation-only keeps it, fork-before holds only the earlier turns, and the next prompt commits.
+  - The real `session.revert.*` SSE frames translate to `revert-changed` with matching boundaries.
+  - Driven in tmux, `dist/octmux --single` ran `/undo`, `/redo`, `/rewind` → conversation only, then a commit.
+    It showed the expected markers, banner and file states, and no duplicate echo marker.
