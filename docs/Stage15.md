@@ -767,7 +767,7 @@ both sides; octmux has no open work on it. The octmux changes:
 
 ### 2026-11-03--18-47 — Stage 15.6 — Rewind: `/undo`, `/redo`, `/rewind`
 **Implemented by:** Claude Code (Claude Opus 5.5) — 2026-11-03--18-47
-**Commit(s):** `<pending>`
+**Commit(s):** `e575fa2`
 
 - Question asked: does OpenCode have an equivalent of Claude Code's `/rewind`? It does, on the server side.
   The v2 API has `session.revert.stage|clear|commit` (OpenCode repo `packages/core/src/session/revert.ts`,
