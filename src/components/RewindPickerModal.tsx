@@ -12,7 +12,7 @@ import { Box, Text, useInput } from "ink";
 import { useState } from "react";
 import { pickerWindow } from "./picker-window.ts";
 import type { UserTurn } from "../backend/types.ts";
-import { turnPreview } from "../revert-format.ts";
+import { turnPreview, turnTime } from "../revert-format.ts";
 
 /** What the operator chose to do with the picked turn. */
 export type RewindAction = "code" | "conversation" | "fork";
@@ -84,7 +84,7 @@ export function RewindPickerModal({ turns, maxVisible, onSelect, onCancel }: Pro
       {start > 0 && <Text dimColor>  ↑ {start} more</Text>}
       {turns.slice(start, end).map((turn, j) => { const i = start + j; return (
         <Text key={turn.id} bold={i === idx}>
-          {i === idx ? ">" : " "} {i + 1}. {turnPreview(turn.text)}
+          {i === idx ? ">" : " "} {i + 1}. <Text dimColor>[{turnTime(turn.created)}]</Text> {turnPreview(turn.text)}
         </Text>
       ); })}
       {end < turns.length && <Text dimColor>  ↓ {turns.length - end} more</Text>}

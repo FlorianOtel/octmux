@@ -17,6 +17,22 @@ export function turnPreview(text: string, max = 70): string {
   return lines.length > 1 ? cut + " …" : cut;
 }
 
+/**
+ * Stage 15.6.1: the time of a turn for the /rewind picker, in the scrollback's own timestamp style
+ * (`YYYY-MM-DD HH:MM`, local time, see src/renderer/block-buffer.ts). A turn from today shows only `HH:MM`,
+ * so the row stays short.
+ *
+ * @param created Epoch-ms creation time of the turn.
+ * @param now     The current time. Tests pass a fixed one.
+ */
+export function turnTime(created: number, now: Date = new Date()): string {
+  const d = new Date(created);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return sameDay ? time : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
+}
+
 /** At most this many restored files are listed by name. The rest are counted. */
 const MAX_LISTED_FILES = 8;
 

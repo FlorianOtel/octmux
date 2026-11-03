@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Opus 5.5)
-updated_at: 2026-11-03--18-47
+updated_at: 2026-11-03--19-00
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -35,6 +35,7 @@ The seam is the `Backend` interface in `src/backend/types.ts`. Sub-stages:
 | 15.5 | Remove OpenCode v1 support: `V1Backend` and the v1 modules deleted; a v1 server is a hard startup error | shipped |
 | 15.5.1 | Remove the inert user-turn debouncer and `classifyUserTurn` | shipped |
 | 15.6 | Rewind: `/undo`, `/redo`, `/rewind` (alias `/checkpoint`) on OpenCode's `session.revert` API | shipped |
+| 15.6.1 | `/rewind` picker rows show each turn's time | shipped |
 
 `V2Backend` (see "Native v2 backend" below) is the only backend. The limits are listed under
 "Known limits" below.
@@ -807,7 +808,6 @@ both sides; octmux has no open work on it. The octmux changes:
   - Only edits captured by OpenCode's snapshots revert. Shell side effects and files outside the project do not.
   - A conversation-only rewind stacked on an earlier code rewind puts that earlier rewind's files back. This is
     server behaviour (`stage` first restores the previous revert's files).
-  - Turns with the same opening words look alike in the picker.
 - Verification:
   - `bun test src/`: 693 pass, 0 fail (from 668). `tsc --noEmit`: no new errors.
   - Live probe against the running server, through `V2Backend`, in a scratch git repo, on sessions it created
@@ -816,3 +816,15 @@ both sides; octmux has no open work on it. The octmux changes:
   - The real `session.revert.*` SSE frames translate to `revert-changed` with matching boundaries.
   - Driven in tmux, `dist/octmux --single` ran `/undo`, `/redo`, `/rewind` → conversation only, then a commit.
     It showed the expected markers, banner and file states, and no duplicate echo marker.
+
+### 2026-11-03--19-00 — Stage 15.6.1 — Turn time in the `/rewind` picker
+**Implemented by:** Claude Code (Claude Opus 5.5) — 2026-11-03--19-00
+**Commit(s):** `<pending>`
+
+- Each row of the `/rewind` turn list now starts with the turn's time, dimmed: `1. [18:58] <prompt preview>`.
+  Turns whose prompts open with the same words can be told apart.
+- `turnTime` (`src/revert-format.ts`) uses the scrollback's own timestamp style, `YYYY-MM-DD HH:MM` in local
+  time (`src/renderer/block-buffer.ts`). A turn from today shows only `HH:MM`. The time comes from
+  `UserTurn.created`, the user message's `time.created`.
+- `bun test src/`: 695 pass, 0 fail (2 new `turnTime` tests).
+- Checked in tmux with `dist/octmux --single` on a session the check created and then deleted.

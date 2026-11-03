@@ -1,6 +1,6 @@
 // Stage 15.6: wording of the /undo, /redo and /rewind markers (src/revert-format.ts).
 import { describe, expect, test } from "bun:test";
-import { formatRevertBanner, formatRevertStagedLines, turnPreview } from "./revert-format.ts";
+import { formatRevertBanner, formatRevertStagedLines, turnPreview, turnTime } from "./revert-format.ts";
 
 describe("turnPreview", () => {
   test("keeps a short single-line prompt as it is", () => {
@@ -38,5 +38,18 @@ describe("formatRevertBanner", () => {
   test("names the restored-file count only when there is one", () => {
     expect(formatRevertBanner(0)).toBe("⟲ rewind staged · /redo to undo · the next prompt makes it permanent");
     expect(formatRevertBanner(2)).toContain("· 2 files restored ·");
+  });
+});
+
+describe("turnTime (Stage 15.6.1)", () => {
+  // Local-time dates, so the test does not depend on the machine's time zone.
+  const now = new Date(2026, 10, 3, 18, 50);
+
+  test("a turn from today shows only HH:MM", () => {
+    expect(turnTime(new Date(2026, 10, 3, 9, 5).getTime(), now)).toBe("09:05");
+  });
+
+  test("an older turn shows the date too, as the scrollback timestamps do", () => {
+    expect(turnTime(new Date(2026, 9, 28, 23, 59).getTime(), now)).toBe("2026-10-28 23:59");
   });
 });
