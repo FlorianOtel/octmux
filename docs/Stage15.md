@@ -819,7 +819,7 @@ both sides; octmux has no open work on it. The octmux changes:
 
 ### 2026-11-03--19-00 — Stage 15.6.1 — Turn time in the `/rewind` picker
 **Implemented by:** Claude Code (Claude Opus 5.5) — 2026-11-03--19-00
-**Commit(s):** `<pending>`
+**Commit(s):** `b8dd585`
 
 - Each row of the `/rewind` turn list now starts with the turn's time, dimmed: `1. [18:58] <prompt preview>`.
   Turns whose prompts open with the same words can be told apart.
