@@ -210,9 +210,22 @@ export class OrchestraWatcher extends EventEmitter {
    * for the child sessionID).
    */
   notifySubagentEnded(sessionID: string): void {
-    if (!this.badge) return;
+    if (!this.badge) {
+      // The start is still queued (no badge yet): drop it so it is not drained later as a stale row.
+      this._pendingSubagentQueue = this._pendingSubagentQueue.filter(item => item.sessionID !== sessionID);
+      if (process.env.OCTMUX_DEBUG_SSE === "1") {
+        console.error("[octmux-debug] notifySubagentEnded sessionID=" + sessionID + " badgePresent=false");
+      }
+      return;
+    }
 
     this.badge.subagents = this.badge.subagents.filter(s => s.sessionID !== sessionID);
+    if (process.env.OCTMUX_DEBUG_SSE === "1") {
+      console.error(
+        "[octmux-debug] notifySubagentEnded sessionID=" + sessionID +
+        " remaining=" + this.badge.subagents.length
+      );
+    }
     this.badge = {...this.badge};
     this.emit("changed", this.badge);
   }
@@ -221,8 +234,18 @@ export class OrchestraWatcher extends EventEmitter {
    * Notify all subagents ended (parent session-idle force-flush).
    */
   notifyAllSubagentsEnded(): void {
-    if (!this.badge) return;
+    if (!this.badge) {
+      // No badge yet: any queued starts are stale once the parent has gone idle.
+      this._pendingSubagentQueue = [];
+      if (process.env.OCTMUX_DEBUG_SSE === "1") {
+        console.error("[octmux-debug] notifyAllSubagentsEnded badgePresent=false");
+      }
+      return;
+    }
 
+    if (process.env.OCTMUX_DEBUG_SSE === "1") {
+      console.error("[octmux-debug] notifyAllSubagentsEnded swept=" + this.badge.subagents.length);
+    }
     this.badge.subagents = [];
     this.badge = {...this.badge};
     this.emit("changed", this.badge);

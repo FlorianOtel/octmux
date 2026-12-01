@@ -607,13 +607,13 @@ export class V2EventTranslator {
       // output is non-empty. A non-zero shell exit stays `ok`, with `exitCode` set (§4.4 "Non-zero exit").
       // A subagent call also ends its child, if the child has not ended yet (§4.9).
       case "session.tool.success":
-        return this.withSubagentEnd(data, this.succeedTool(data));
+        return this.withSubagentEnd(data, this.succeedTool(data), type);
 
       // Rejected or aborted tool (§4.4). v1 generic `error` branch (src/events.ts): block-end error, no result.
       // A subagent call also ends its child, as above.
       case "session.tool.failed": {
         const failed = this.failTool(data);
-        return this.withSubagentEnd(data, failed === null ? null : [failed]);
+        return this.withSubagentEnd(data, failed === null ? null : [failed], type);
       }
 
       case "shell.created":
@@ -889,7 +889,10 @@ export class V2EventTranslator {
     this.renderedMessageIDs.add(messageID); // the renderer now shows content of this message (D-A fix)
     this.openParts.set(callID, { role: "tool-call", sessionID });
     // A `subagent` call is tracked until its result arrives, so its child can be paired and ended (§4.9).
-    if (name === "subagent") this.subagentCalls.set(callID, {});
+    if (name === "subagent") {
+      this.subagentCalls.set(callID, {});
+      debugLog("subagent call start callID=" + callID);
+    }
     return { kind: "block-start", partID: callID, role: "tool-call", toolName: name };
   }
 
@@ -1087,12 +1090,14 @@ export class V2EventTranslator {
       if (call.childID === childID) return call.description;
     }
     if (title === undefined) return undefined;
-    for (const call of this.subagentCalls.values()) {
+    for (const [callID, call] of this.subagentCalls) {
       if (call.childID === undefined && call.description === title) {
         call.childID = childID;
+        debugLog("subagent child paired callID=" + callID + " childID=" + childID + " via=title");
         return call.description;
       }
     }
+    debugLog("subagent child unpaired childID=" + childID + " pendingCalls=" + this.subagentCalls.size);
     return undefined;
   }
 
@@ -1116,6 +1121,7 @@ export class V2EventTranslator {
     if (!this.children.has(childID)) return null;
     if (type === "session.execution.succeeded" || type === "session.execution.failed" || type === "session.execution.interrupted") {
       this.children.delete(childID);
+      debugLog("subagent child ended childID=" + childID + " via=" + type);
       return { kind: "subagent-ended", sessionID: childID };
     }
     const activity: ReplEvent = { kind: "subagent-activity", sessionID: childID, ts: Date.now() };
@@ -1157,7 +1163,10 @@ export class V2EventTranslator {
     const childID = asString(metadata.sessionID);
     if (callID === undefined || childID === undefined) return;
     const call = this.subagentCalls.get(callID);
-    if (call !== undefined && call.childID === undefined) call.childID = childID;
+    if (call !== undefined && call.childID === undefined) {
+      call.childID = childID;
+      debugLog("subagent child paired callID=" + callID + " childID=" + childID + " via=progress");
+    }
   }
 
   /**
@@ -1184,8 +1193,9 @@ export class V2EventTranslator {
    *
    * @param data   The tool frame's data (`session.tool.success` or `session.tool.failed`).
    * @param events The tool's own events, or `null` when its block was not open.
+   * @param frame  The frame type, for the debug log only.
    */
-  private withSubagentEnd(data: Json, events: ReplEvent[] | null): ReplEvent[] | null {
+  private withSubagentEnd(data: Json, events: ReplEvent[] | null, frame: string): ReplEvent[] | null {
     const callID = asString(data.id);
     if (callID === undefined) return events;
     const call = this.subagentCalls.get(callID);
@@ -1200,6 +1210,10 @@ export class V2EventTranslator {
       this.children.delete(childID);
       ends.push({ kind: "subagent-ended", sessionID: childID });
     }
+    debugLog(
+      "subagent call result callID=" + callID + " childID=" + String(childID) + " via=" + frame +
+      " childEnded=" + String(ends.length > 0)
+    );
     if (events === null && ends.length === 0) return null;
     return [...(events ?? []), ...ends];
   }

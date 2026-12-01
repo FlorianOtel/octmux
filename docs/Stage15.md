@@ -2,8 +2,8 @@
 title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
-updated_by: Claude Code (Claude Opus 5.5)
-updated_at: 2026-11-03--19-00
+updated_by: Claude Code (Haiku 5.5 via /brain Actor)
+updated_at: 2026-12-01--12-02
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -828,3 +828,22 @@ both sides; octmux has no open work on it. The octmux changes:
   `UserTurn.created`, the user message's `time.created`.
 - `bun test src/`: 695 pass, 0 fail (2 new `turnTime` tests).
 - Checked in tmux with `dist/octmux --single` on a session the check created and then deleted.
+
+### 2026-12-01--12-02 — Stage 15.7 — Anthropic-profile orchestra on OC 2.4.3: live verification, subagent-end debug log, queue fix
+
+**Implemented by:** Claude Code (Haiku 5.5 via /brain Actor) — 2026-12-01--12-02
+**Commit(s):** `pending` (filled by the follow-up `docs: Stage 15.7 commit hash` commit)
+
+- **Live verification (OpenCode 2.4.3 desktop server, octmux `--multi-window`, oconona `active_profile: anthropic`, Bedrock EU models):**
+  - QuestionModal: the Phase 0 interview and the plan-approval form render and answer.
+  - Edit guard: a parent edit during `/brain` or `/duo` is refused by the oconona plugin as a tool error. The Actor's edit goes through.
+  - Badge: appears from the start of a run and clears after cleanup (`metadata.orchestra` `active: false`).
+  - `/brain` end to end in a scratch repo (greet CLI and unittest, outcome `pass`). `/duo` with the Worktree option ran, and its merge to main completed after the test `.pyc` files were untracked.
+  - Not confirmed: the subagent row under the badge. In the one long run checked (Actor `sleep 30`, 51 captures about 3 s apart) the row never rendered, although the watcher saw a start and an end. Open item: `docs/TODO.md` (2026-12-01--12-00).
+- **`src/backend/v2-events.ts`:** debug lines behind `OCTMUX_DEBUG_SSE=1` for the subagent call start, child pairing (`via=title` or `via=progress`), unpaired children, child end, and the call result (`childEnded`). `withSubagentEnd` takes the frame type for the log. No behaviour change.
+- **`src/orchestra-watch.ts`:** null-badge queue fix. `notifySubagentEnded` with no badge drops the queued start for that session, and `notifyAllSubagentsEnded` with no badge clears the queue. Before, a queued start could drain later as a stale row. Debug lines behind `OCTMUX_DEBUG_SSE=1`.
+- **`src/orchestra-watch.test.ts`:** 3 tests for the queue cleanup. They fail on the old code and pass on the new.
+- **`.gitignore`:** `._*` (AppleDouble files from the NFS volume).
+- **Tests:** `bun test src/`: 698 pass, 1 fail. The failure is `C1.4 commit-on-end byte-equal invariant` (ENOENT on `/var/tmp/render-this-as-markdown.md`), unrelated to this stage.
+- **Build:** `BUN=/opt/homebrew/bin/bun bash scripts/build.sh`. `dist/octmux` is Mach-O arm64 and is copied to `~/.local/bin/octmux`.
+- **Docs:** `docs/octmux--orchestra-implementation-details.md` now describes the v2 reality: the badge comes from `metadata.orchestra`, the subagent rows from the v2 translator, and the v1 sections are marked as history.

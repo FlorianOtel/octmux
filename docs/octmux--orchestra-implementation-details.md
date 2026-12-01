@@ -1,19 +1,16 @@
 ---
-title: "Stage 8 — octmux consumer-side contract: cost path, badge mechanics, fragility analysis"
+title: "octmux orchestra consumer contract (v2): cost path, badge over the API, subagent rows, fragility analysis"
 created_at: 2026-06-03--16-50
 created_by: Claude Code (Claude Opus 4.7 1M context)
-updated_by: Claude Code (Claude Haiku 4.5)
-updated_at: 2026-06-05--23-30
+updated_by: Claude Code (Haiku 5.5 via /brain Actor)
+updated_at: 2026-12-01--12-00
 context: >
-  Consumer-side implementation reference for the cost display + orchestra badge in octmux.
-   Mirrors the structure of oconona's docs/oconona--provider-contract-details.md (the provider
-  spec): the two docs describe the same provider↔consumer contract from opposite ends.
-  Self-contained for a future octmux refactor that needs to revise the OrchestraWatcher
-  or rendering paths against changes in oconona's v7.5+ contract. Includes a dedicated
-  fragility/race analysis covering interrupted sessions, double-counting, session tracking
-  consistency, and other edge cases discovered during Stage 8.0–8.2.1 development.
-  Companion to docs/Stage8.md (which retains the changelog + cross-pointer).
-  Updated 2026-06-05 to acknowledge oconona v8.2.0 additions (researcher / researcher-deep tiers, researcher_dispatches telemetry field). All v8.2.0 additions are ADDITIVE and require no octmux source change; this doc records the documentary alignment.
+  Consumer-side reference for the cost display and the orchestra badge in octmux, on the OpenCode v2 backend. Mirrors
+  oconona's docs/oconona--provider-contract-details.md (the provider spec) from the other end. Originally written for
+  Stage 8 (filesystem discovery, v1); rewritten to the v2 reality in Stage 15.7 (2026-12-01): the badge state is read
+  over the API from metadata.orchestra (Stage 15.4), subagent rows come from the v2 event translator, and the v1
+  sections are marked as history. Verified live on OpenCode 2.4.3 with oconona's anthropic profile. The open
+  subagent-row issue on 2.4.3 is in docs/TODO.md. Companion to docs/Stage8.md (history) and docs/Stage15.md.
 ---
 
 # Stage 8 — octmux consumer-side contract: cost path, badge mechanics, fragility analysis
@@ -64,149 +61,125 @@ The following are **out of scope** for this document:
 
 ---
 
-## Badge source — `OrchestraWatcher` (`.oc-session-id` match + OC HTTP API resolution)
+## v2 status (OC 2.4.3, Stage 15.7)
 
-### Discovery recipe (matches oconona §Sidecar match key recipe)
+octmux is v2-only (Stage 15.5). The orchestra badge and the subagent rows are read and rendered through the Backend
+seam and the v2 event translator. The filesystem discovery described in the older sections below (`.oc-session-id`,
+`*-inflight` markers, `fs.watch`, `state.env`, `opencode.json` labels, `telemetry.json`) was removed in Stage 15.4 and
+is kept only as history where a section says so.
 
-1. Resolve harness OC session ID via `client.session.list()`:
-   - Filter `parentID === null && safeRealpath(s.directory) === safeRealpath(process.cwd())`.
-   - Sort by `time.updated` descending; take first.
-   - Cache the result; re-resolve only when `setOcSessionID(id)` is called with a different ID.
-2. Glob `~/.config/opencode/orchestra/sessions/*/` for session subdirs.
-3. For each subdir:
-   - Read `.oc-session-id` sidecar (UUID, single line). Skip if missing/empty or doesn't match the resolved harness session ID.
-   - 24h mtime stale guard on the inflight marker file (not the directory).
-4. Determine badge text from marker filename (v8.1.6: both read from inflight file content):
-   - `.duo-inflight` → title from marker content (first 48 chars). Example: `orchestra light - <title>`.
-   - `.brain-inflight` → title from marker content (first 48 chars). Example: `orchestra full - <title>`. Fallback if file is empty: `orchestra full - brain`.
-   - `state.env` (`ORCHESTRA_TITLE=`) is **no longer read** (deprecated v8.1.6; was brain-only).
-5. Read per-session `telemetry.json` at `${sessionDir}/telemetry.json`:
-   - Extract `parser_warnings: Array<{code, message}>`. Guard: `Array.isArray(...) ? ... : []`.
-   - Present only for completed segments; absent during live session.
-6. Among matched dirs, pick the one with the most recent inflight marker mtime. Priority: `duo > brain`.
-7. Count only **inflight-bearing matched dirs** toward `matchedSessionCount` (Stage 8.2.1 fix). If `>1`, render `#N` instead of title (multi-concurrent case).
+Stage 15.7 verified the consumer side live on OpenCode 2.4.3 with the anthropic profile (oconona `active_profile:
+anthropic`, Bedrock EU models `amazon-bedrock-eu/eu.anthropic.claude-*-5-5`): badge appears and clears, QuestionModal
+forms, the edit guard (a plugin denial, shown as a tool error), `/brain` and `/duo` end to end, and the worktree flow.
+The subagent row under the badge is **not** rendered on 2.4.3 in the one long run that was checked. That gap is the
+open item in `docs/TODO.md` ("Subagent rows not rendered under orchestra badge on OC 2.4.3").
 
-### Polling and event sources
-
-- `fs.watch(sessionsDir, { recursive: false })` — primary event source.
-- `setInterval(scan, 5000)` — fallback for missed events (NFS attribute cache lag, OS-specific watch quirks).
-- `setOcSessionID(id)` — explicit re-scan trigger on session ID change.
-
-### Two-phase async resolution
-
-`scan()` is called from `fs.watch` callbacks (sync context) and from the 5s `setInterval`. `resolveHarnessSessionID()` is async (HTTP). The watcher resolves this via two-phase:
-
-1. **Sync return path:** if `harnessOcSessionID` is cached, scan proceeds synchronously and emits a badge update.
-2. **Background path:** if `harnessOcSessionID === null && lastSessionIDInput !== null`, scan emits a null badge and returns. The async resolve scheduled by `setOcSessionID()` will populate the cache and trigger a re-scan when it completes.
-
-This prevents `fs.watch` callbacks from blocking on an HTTP roundtrip while preserving the eventual badge appearance.
-
-### File:line reference
-
-`src/orchestra-watch.ts:16–326` — `OrchestraWatcher` class.
+Consumer-irrelevant oconona features (no octmux change): the anthropic model profile itself, the worktree tools
+(`orchestra_enter_worktree`, `orchestra_exit_worktree`), and the edit guard in the oconona plugin. octmux uses only the
+`question` form path (QuestionModal) and the shared metadata contract below.
 
 ---
 
-## Subagent role detection (`session.created` filter + Task-tool lifecycle)
+## Badge source — `Backend.getOrchestraState` (`metadata.orchestra`)
 
-### What octmux reads
+### Contract
 
-Live subagent detection operates on the OpenCode **global event stream** (`client.global.event({})`, opened once at `src/index.tsx:257`), filtering `session.created` events whose payload `info.parentID` matches the harness OC session ID. The child Session payload carries:
-- `info.id: string` — child OC session ID; the lifecycle key used throughout octmux.
-- `info.parentID: string` — harness session ID; equality with `sessionID` is the filter predicate.
-- `info.agent: string` — dispatched subagent role (e.g. `planner`, `actor`, `actor-heavy`, `reviewer`, `researcher`, `researcher-deep`).
-- `info.model: { providerID: string; id: string; variant?: string }` — resolved model; rendered as `${providerID}/${id}`.
+oconona publishes the run state on the harness session's `metadata.orchestra` (contract in
+`src/backend/v2-orchestra.ts`): `version`, `mode` (`brain` | `duo`), `title`, `active`, `updatedAt` (epoch ms), optional
+`parserWarnings` and `outcome` (on the final write), and optional `model`.
 
-`info.agent` and `info.model` are populated by the locally-built OC daemon since the upstream Stage 8.1.3 fix (FlorianOtel/opencode@98a4907c9). The published SDK `Session` type lags behind these additions; octmux accesses them through a typed `as unknown as { ... }` cast at the `session.created` branch.
+- `active` must be `true` for a badge. The final `active: false` write ends it.
+- `updatedAt` older than 24 h is ignored (stale-after-crash guard). A non-boolean `active`, or a malformed `mode` or
+  `title`, is ignored.
+- A child session carries a copy of its parent's metadata, so `V2Backend.getOrchestraState` never reads a session with a
+  `parentID`.
 
-### Detection mechanism
+### Read path
 
-1. **`session.created` (row appears).** `src/events.ts:filterEvent` matches `event.type === "session.created"` AND `info.parentID === sessionID` AND `!trackedChildSessions.has(info.id)`. Adds `info.id` to module-level `trackedChildSessions: Set<string>`. Emits `{ kind: "subagent-detected", sessionID: info.id, agent: info.agent ?? "", model: "${providerID}/${id}" | "" }`. The watcher's `notifySubagentStarted(sessionID, agent, model, description?)` pushes a fresh `{sessionID, agent, model, description?, lastActivityAt: Date.now()}` into `this.badge.subagents[]`.
+1. `OrchestraWatcher` (`src/orchestra-watch.ts`) calls `Backend.getOrchestraState(sessionID)` every 5 s (`start()`
+   poll) and on `setOcSessionID` / `refresh()`. There is no file watch.
+2. `V2Backend.getOrchestraState` (`src/backend/v2.ts`, `GET /api/session/{id}`) parses the entry with
+   `parseOrchestraMetadata` (`src/backend/v2-orchestra.ts`). Absent, stale, malformed or unreadable gives `null`.
+3. `toBadge(state)` builds the badge only while `state.active`. `_updateBadge` emits `changed`, which `app.tsx` stores.
+4. `trackRunEnd` emits `run-ended` (mode, `parserWarnings`, `outcome`) on the active → inactive transition of the
+   REPL's own session. `app.tsx` commits it as a one-line notice.
+5. The parent row's model label comes from `state.model` with the server's provider names (`listProviders()`,
+   Stage 15.4). The `opencode.json` read is gone.
 
-2. **Task-tool tracking (lifecycle end signal).** The row's protocol-precise end signal is the brain's Task tool transitioning to `state.status === "completed"` or `"error"` — NOT the child's `session.idle` (which OC fires on every turn pause within a subagent's life). Three module-level structures in `events.ts` implement the pairing:
-   - `openTaskPartIDs: Set<string>` — Task-tool partIDs first observed in `pending`/`running` state, awaiting pair. JS `Set`s iterate in insertion order.
-   - `unpairedChildren: Set<string>` — child session IDs that arrived via `session.created` before any pending Task part (could not be paired at detection time). JS `Set`s maintain insertion order for FIFO pairing.
-   - `taskToChild: Map<string, string>` — paired Task-tool partID → child sessionID.
-   - `tryPair(): void` — helper function that FIFO-drains both `unpairedChildren` and `openTaskPartIDs` in lock-step, pairing oldest-pending-part with oldest-unpaired-child. Called from both `session.created` (when a child arrives) and `message.part.updated(pending)` (when a part arrives). Ensures symmetric pairing regardless of event order.
+### Parser warnings
 
-   Flow inside the existing `message.part.updated` `part.type === "tool"` branch (gated by `toolPart.tool === "task"` — the daemon's registered tool name, verified at `~/Gin-AI/projects/opencode/packages/opencode/src/tool/task.ts:24`):
-   - State first seen as `pending`: `openTaskPartIDs.add(toolPart.id)`, then call `tryPair()` to pair with any waiting unpairedChildren.
-   - On `session.created` for a child of the harness: add `info.id` to `unpairedChildren`, then call `tryPair()` to pair with any waiting openTaskPartIDs. The pairing is symmetric: whichever event arrives second (`pending` or `session.created`), `tryPair()` will match them if both conditions are met.
-   - State transitions to `completed` (or `error`): if `taskToChild.has(toolPart.id)`, the paired `childID` is removed from `trackedChildSessions`, the entry is deleted from `taskToChild`, and `{ kind: "subagent-ended", sessionID: childID }` is appended to the tool-result/error event array. A task that ends before a `session.created` pairs with it (no child created) just cleans up `openTaskPartIDs`.
+`parserWarnings` come from the metadata entry, not from `telemetry.json`. octmux no longer reads `telemetry.json`. The
+` !` indicator and the `run-ended` notice use the `parserWarnings` array.
 
-3. **Per-row activity (spinner-vs-frozen).** A `session.updated` event for a tracked child ID emits `{ kind: "subagent-activity", sessionID, ts: Date.now() }`. The watcher's `notifySubagentActivity(sessionID, ts)` bumps the matching row's `lastActivityAt` (see §Activity indicator).
+### Known limits
 
-4. **Child `session.idle` is NOT an end signal.** OC fires `session.idle` on every turn pause within a subagent's life. The tracked-child branch in the `session.idle` handler returns `null` deliberately — row removal is owned by the Task-tool tracking above. The Stage 8.1.4 spinner-freeze threshold (120 s of inactivity) provides the inactivity-recent visual cue meanwhile.
-
-5. **`session.deleted` is a fallback end signal.** Rarely fires under normal /brain flow but serves as a safety net for explicit session deletion: tracked-child match emits `subagent-ended` and cleans `trackedChildSessions` + `taskToChild`.
-
-6. **Watcher notification routing.** `src/app.tsx` routes ReplEvents: `subagent-detected → notifySubagentStarted`; `subagent-ended → notifySubagentEnded`; `subagent-activity → notifySubagentActivity`.
-
-### Render-side invariants in `orchestra-watch.ts`
-
-**`scan()` preserves existing subagents across re-runs.** The `bestBadge` literals in both brain and duo branches build with `subagents: this.badge?.subagents ?? []` rather than `[]`. `scan()` runs every 5 s (fallback poll) and on every `fs.watch` fire (oconona writing/touching files in the orchestra-sessions directory). Without preservation, `_updateBadge`'s `JSON.stringify` diff would see the fresh-empty-array vs the previously-mutated one, replace `this.badge` with the empty version, and silently destroy any subagent rows that `notifySubagentStarted` had just pushed.
-
-**Every emit produces a new top-level reference.** Five `notify*` methods and the `_updateBadge` drain path execute `this.badge = {...this.badge}` (or `newBadge = {...newBadge}`) immediately before `this.emit("changed", ...)`. The wiring at `src/app.tsx:336` is `watcher.on("changed", setOrchestraBadge)`; React's `setOrchestraBadge` does `Object.is(newValue, currentState)` and bails out of re-rendering when they match. In-place mutation of `badge.subagents` does not change the badge's top-level reference, so without the shallow clone the push/filter/lastActivityAt-bump becomes visible only at the next unrelated re-render (the 250 ms `spinnerFrame` tick). The clone makes each emit immediately observable to React. The `subagents` array reference is shared between the clone and the previous badge (the mutation has already been applied), so `StatusLine` reads the latest state.
-
-**Queue-and-drain for race safety.** When a `session.created` event arrives before the directory-scan-driven badge construction has produced a non-null badge, `notifySubagentStarted` buffers the call in `_pendingSubagentQueue: Array<{sessionID, agent, model, description?}>` and returns. The next non-null `_updateBadge(newBadge)` drains the queue into `newBadge.subagents[]` (deduping by `sessionID`) before emitting `"changed"`. Stage 8.2.1 `matchedSessionCount` invariant unchanged.
-
-### Subagent row payload
-
-Each entry in `OrchestraBadge.subagents[]`:
-- `sessionID: string` — child OC session ID (identity, lifecycle, activity key)
-- `agent: string` — dispatched role name (`planner`, `actor`, `actor-heavy`, `reviewer`, `researcher`, `researcher-deep`)
-- `model: string` — `${providerID}/${id}` (empty string when the daemon omitted `info.model`)
-- `description?: string` — reserved; currently always undefined (`session.created` carries no description)
-- `lastActivityAt: number` — ms timestamp; bumped by `notifySubagentActivity`
-
-### Parent (harness) row model label
-
-`OrchestraBadge.parentModelRaw` / `parentModelLabel` are populated from `harnessOcSessionModel`, resolved by `resolveHarnessSessionID()` via the OC HTTP API (`GET /session`). The friendly-name lookup uses `~/.config/opencode/opencode.json` `provider.<P>.models.<M>.name`; format is `[provider/friendly]` (brackets included). `modelFriendlyMap` is loaded once in `OrchestraWatcher.start()`.
-
-Subagent rows do not consult the friendly-name map: the `info.model` from `session.created` is rendered as-is in `[${providerID}/${id}]` form on screen (e.g. `[sohoai/minimax-m3]`).
-
-### Diagnostic logging
-
-Env-gated `console.error` shims fire when `OCTMUX_DEBUG_SSE=1`:
-- `src/app.tsx` SSE for-await loop: one-shot wrapper-key dump + per-event `payload type=… directory=… harness=…`.
-- `src/events.ts`: `filterEvent type=…` entry; `session.created id=… parentID=… agent=… model=… harness=… match=…`; `session.created child added to unpairedChildren childID=… openTaskPartIDsSize=…`; `tryPair paired taskPartID=… childID=…`; `session.idle sessionID=… isTrackedChild=… isHarnessParent=…`; `session.deleted sessionID=… isTrackedChild=…`; `task tool pending partID=…`; `task tool completed/errored, ending subagent partID=… childID=…`.
-- `src/orchestra-watch.ts`: `notifySubagentStarted sessionID=… agent=… model=… badgePresent=… queueLen=…`; `_updateBadge drain pendingLen=… badgeSubagentsBefore=…` / `…drain done badgeSubagentsAfter=…`.
-
-Default off → zero behaviour change. Evidence-pass recipe: `OCTMUX_DEBUG_SSE=1 dist/octmux 2>/tmp/octmux-debug.log`, run `/brain "<task>"`, exit, grep for the lifecycle markers. Regression check: `grep -c 'emitting subagent-ended (via session.idle)' /tmp/octmux-debug.log` must be 0.
-
-### File:line reference
-
-- `src/index.tsx:257` — `client.global.event({})` opens the global event stream; `eventStream.stream` is passed to `<App>`.
-- `src/events.ts` — `trackedChildSessions`, `openTaskPartIDs`, `taskToChild`, `unpairedChildren` module state; `tryPair()` helper (lines 90-115) implements symmetric Task-tool/session.created pairing; `session.created`/`session.deleted`/`session.updated`/`session.idle` branches; `message.part.updated` tool branch with Task-tool tracking; `resetEventState()` clears all four structures.
-- `src/orchestra-watch.ts` — `notifySubagentStarted`/`Ended`/`AllEnded`/`Activity` + `notifyParentActivity` public API with the new-reference emit invariant; `scan()` with `subagents` preservation in both brain and duo branches; `_pendingSubagentQueue` + drain in `_updateBadge`; `loadModelFriendlyNames()` + `formatModelLabel()` for the parent row.
-- `src/app.tsx` — `subagent-detected` / `subagent-ended` / `subagent-activity` / `session-idle` event handlers; watcher mount useEffect at line 333 (declared before SSE useEffect at line 684 for non-null `watcherRef.current` on first event); `watcher.on("changed", setOrchestraBadge)` at line 336.
-- `src/components/StatusLine.tsx` — subagent row render with `<spinner glyph> <agent> [<model>]`, model in `dimColor`.
+- A run that stops without a final `active: false` write keeps its badge until the entry is more than 24 h old.
+- The badge and rows update on the 5 s poll (badge) or on the event stream (rows), not on each oconona write.
 
 ---
 
-## Per-session `telemetry.json` reader
+## Subagent rows — v2 event translator
 
-### What octmux reads
+Rows come from the v2 frames translated by `V2EventTranslator` (`src/backend/v2-events.ts`). It returns `ReplEvent`s
+that `app.tsx` routes to the watcher. The v1 pairing in `src/events.ts` (`tryPair`, `openTaskPartIDs`,
+`unpairedChildren`, `taskToChild`, the `task` tool name) is removed. `src/events.ts` now holds only the `ReplEvent` and
+`FormField` types.
 
-`${sessionDir}/telemetry.json` (per-session, NOT a global file). The schema is owned by oconona (see `oconona/docs/oconona--provider-contract-details.md` §telemetry.json shape post-v7.5). octmux reads ONLY:
+### Start
 
-- `parser_warnings: Array<{code: string; message: string}>` — surfaced as a ` !` indicator after the badge.
+1. `session.tool.input.started` for a tool named `subagent` → `startTool` records `subagentCalls.set(callID, {})`
+   (about `src/backend/v2-events.ts:893`). Debug: `v2 subagent call start`.
+2. `session.created` with `parentID` equal to the REPL's session → `childCreated` (about `:1046–1070`). It adds the
+   child to `children` and pairs it with a pending `subagent` call by title (`pairChild`, about `:1088`): the call's
+   description equals the child frame's `title`. Returns `subagent-detected` (sessionID, agent, model as
+   `providerID/id`, description). Debug: `v2 subagent child paired … via=title`, or `… unpaired`.
+3. `session.tool.progress` with `metadata.sessionID` → `linkSubagent` (about `:1160`) links the call to the child when
+   title pairing did not happen (`via=progress`).
 
-octmux does NOT read `parent_delta`, `parent_total`, `parent_snapshot_*`, `started_at_oc_ms`, `ended_at_oc_ms`, `subagents`, `totals`, `cost_usd_estimate`, `researcher_dispatches`, or any other v7.5+ field for live state. Those fields exist for reporting and forensics (oconona's `session-report.py` consumes them).
+The watcher turns `subagent-detected` into `notifySubagentStarted`, which pushes a row. With no badge yet, the start
+goes to `_pendingSubagentQueue` and is drained by `_updateBadge` when a non-null badge arrives (dedupe by sessionID).
 
-### When read
+### Activity
 
-Inside the per-session scan loop, before the marker checks — so each matched directory's telemetry is read on every scan tick. Read is synchronous, ungrded for size (telemetry.json is small, < 4 KB typically).
+Frames of a tracked child go to `childFrame` (about `:1120`). A non-end frame emits `subagent-activity` (with a
+timestamp), which `notifySubagentActivity` turns into the row's `lastActivityAt`. The spinner freezes after 120 s of
+inactivity (§Activity indicator).
 
-### Guards
+### End
 
-- `fs.existsSync` before read (live segments have no telemetry.json yet).
-- `JSON.parse` in try/catch; malformed → skipped.
-- `Array.isArray(data.parser_warnings)` before assignment (pre-v7.5 telemetry.json files lacked this field).
+- `session.execution.succeeded`, `session.execution.failed` or `session.execution.interrupted` of the child →
+  `childFrame` returns `subagent-ended` and removes the child from `children`.
+- `session.tool.success` or `session.tool.failed` of the parent's `subagent` call → `withSubagentEnd` (about `:1198`)
+  forces the end of its paired child if the child has not ended (`childEnded=true` in the debug log). This is the
+  path seen live on 2.4.3.
+- Parent turn end: `app.tsx` handles `parent-turn-end` (idle, abort or error) by calling
+  `notifyAllSubagentsEnded()`, which sweeps any orphan rows. The error path does the same (`app.tsx` about `:802`).
 
-### File:line reference
+### Watcher invariants
 
-`src/orchestra-watch.ts:237–249` — telemetry read block inside `scan()`.
+- Every emit makes a new top-level badge reference (`this.badge = {...this.badge}`) before `emit("changed")`, so React
+  sees the change (§Render-side invariants).
+- Queue cleanup with no badge (Stage 15.7): `notifySubagentEnded` for a queued start removes it from
+  `_pendingSubagentQueue`, and `notifyAllSubagentsEnded` clears the queue. Before this, a queued start could drain later
+  as a stale row. Covered by `src/orchestra-watch.test.ts`.
+- Rows survive the 5 s refresh: `refresh()` keeps `subagents` when it rebuilds the badge.
+
+### Debug log (`OCTMUX_DEBUG_SSE=1`)
+
+- `src/backend/v2-events.ts`: `v2 subagent call start`, `v2 subagent child paired … via=title|progress`,
+  `v2 subagent child unpaired`, `v2 subagent child ended … via=…`, `v2 subagent call result … childEnded=…`.
+- `src/orchestra-watch.ts`: `notifySubagentStarted … badgePresent=… queueLen=…`, `notifySubagentEnded … remaining=…`,
+  `notifyAllSubagentsEnded swept=…` / `badgePresent=false`, `_updateBadge drain …`.
+- `src/app.tsx`: one line per SSE frame, `payload type=… directory=… harness=…`. The `harness=` field is the REPL's
+  session, not the frame's `sessionID`. Frame attribution is an open item (TODO).
+
+Known limit on OC 2.4.3: the subagent row is not rendered under the badge in the checked run. See `docs/TODO.md`
+(2026-12-01--12-00).
+
+### Row payload
+
+Each entry in `OrchestraBadge.subagents[]`: `sessionID` (identity, lifecycle and activity key), `agent`, `model`
+(`providerID/id`, empty when omitted), `description?` (from the pairing), and `lastActivityAt`.
 
 ---
 
@@ -253,12 +226,10 @@ Symmetric to oconona §What each consumer reads — this is the consumer-side vi
 | `AssistantMessage.cost` | OC HTTP `GET /session/{id}/message` | OpenCode runtime | Σ$ cost |
 | Child sessions | OC HTTP `GET /session/{id}/children` | OpenCode runtime | Σ$ cost (one level) |
 | Session list | OC HTTP `GET /session` (filtered by directory + parentID==null) | OpenCode runtime | Harness OC session ID resolution |
-| `.oc-session-id` | `~/.config/opencode/orchestra/sessions/*/` | oconona setup (v7.5) | Match key — filters which session dirs belong to this OC session |
-| `.brain-inflight` / `.duo-inflight` | `~/.config/opencode/orchestra/sessions/*/` | oconona setup + cleanup | Active-session signal — primary discovery, mode source, badge title (v8.1.5+: content = full badge text), 24h stale guard |
 | `session.created` global events | OC global event stream (`client.global.event({})`) | OpenCode runtime (`packages/opencode/src/session/session.ts:577`) | Live subagent detection — filtered by `info.parentID === harness sessionID`; `info.agent` + `info.model` supply the row label |
 | `session.updated` / `session.deleted` global events | OC global event stream | OpenCode runtime | Per-row activity (drives spinner) and end-of-row signal |
-| `opencode.json` model names | `~/.config/opencode/opencode.json` | oconona setup | Provider/modelId → friendly name mapping (parent harness row only) |
-| `telemetry.json` `parser_warnings` | `${sessionDir}/telemetry.json` | oconona telemetry-summarize.py (v7.5) | Completed-segment diagnostics — surfaces ` !` indicator |
+| Provider model names | OC HTTP `listProviders()` | OpenCode runtime | Friendly names for the parent row (Stage 15.4) |
+| `metadata.orchestra` (`parserWarnings`, `outcome`) | OC HTTP `GET /api/session/{id}` | oconona (`PATCH` of the session metadata) | Orchestra badge state, run-end notice, ` !` indicator (Stage 15.4) |
 
 ---
 
@@ -323,6 +294,11 @@ oconona's `status-line/orchestra-block.sh` reads live cost from OC SQLite (diffe
 ---
 
 ## Known fragility and race conditions
+
+> **v2 note (Stage 15.7).** Items about inflight markers, `.oc-session-id`, `fs.watch`, `telemetry.json` and the 24 h
+> marker guard describe the removed v1 filesystem reader; they are kept as history. On v2 the badge is read by a 5 s
+> poll of `metadata.orchestra`, so a missed final write leaves the badge until the entry is more than 24 h old (see
+> §Known limits). Open v2 issue: subagent rows under the badge on OC 2.4.3 (`docs/TODO.md`).
 
 The matrix below enumerates the failure modes discovered during Stage 8.0–8.2.1 development and analysis. Severity: **high** = visible operator impact + no current mitigation; **med** = visible impact but has a mitigation; **low** = cosmetic or edge-case.
 

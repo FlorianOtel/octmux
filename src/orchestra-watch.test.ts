@@ -524,3 +524,49 @@ describe("OrchestraWatcher run-ended (A5: final state of a finished run)", () =>
     expect(ended).toEqual([]);
   });
 });
+
+// A start queued while the badge is null must not outlive its end: an end with null badge drops the
+// queued start, and a sweep (notifyAllSubagentsEnded) with null badge clears the whole queue.
+describe("OrchestraWatcher queue cleanup with badge=null", () => {
+  function watcherWithBackend(): OrchestraWatcher {
+    return new OrchestraWatcher(stubBackend);
+  }
+
+  test("queued start + end with badge=null → after badge appears, no row", () => {
+    const w = watcherWithBackend();
+    w.notifySubagentStarted("ses_child", "actor", "m1", "Run sleep");
+    expect(getQueue(w)).toHaveLength(1);
+    w.notifySubagentEnded("ses_child");
+    expect(getQueue(w)).toHaveLength(0);
+    (w as any)._updateBadge(makeBadge());
+    expect(getBadge(w)).not.toBeNull();
+    expect(getBadge(w)!.subagents).toEqual([]);
+  });
+
+  test("queued start without end → drains into the badge as before", () => {
+    const w = watcherWithBackend();
+    w.notifySubagentStarted("ses_child", "actor", "m1", "Run sleep");
+    (w as any)._updateBadge(makeBadge());
+    expect(getBadge(w)!.subagents.map(s => s.sessionID)).toEqual(["ses_child"]);
+    expect(getQueue(w)).toHaveLength(0);
+  });
+
+  test("end for one queued start leaves the other queued starts to drain", () => {
+    const w = watcherWithBackend();
+    w.notifySubagentStarted("ses_a1", "planner", "m1");
+    w.notifySubagentStarted("ses_b1", "actor", "m2");
+    w.notifySubagentEnded("ses_a1");
+    (w as any)._updateBadge(makeBadge());
+    expect(getBadge(w)!.subagents.map(s => s.sessionID)).toEqual(["ses_b1"]);
+  });
+
+  test("notifyAllSubagentsEnded with badge=null clears the queue", () => {
+    const w = watcherWithBackend();
+    w.notifySubagentStarted("ses_x", "planner", "m1");
+    w.notifySubagentStarted("ses_y", "actor", "m2");
+    w.notifyAllSubagentsEnded();
+    expect(getQueue(w)).toHaveLength(0);
+    (w as any)._updateBadge(makeBadge());
+    expect(getBadge(w)!.subagents).toEqual([]);
+  });
+});

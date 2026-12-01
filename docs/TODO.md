@@ -2,6 +2,8 @@
 title: "octmux — open issues and deferred work"
 created_at: 2026-05-20--19-30
 created_by: Claude Code (Claude Sonnet 4.6)
+updated_by: Claude Code (Haiku 5.5 via /brain Actor)
+updated_at: 2026-12-01--12-00
 context: >
   Tracks UX papercuts, known limitations, and deferred work that were
   identified during development but not resolved in the session where they
@@ -11,6 +13,80 @@ context: >
 ---
 
 ## Open issues
+
+---
+
+### 2026-12-01--12-00 — Subagent rows not rendered under the orchestra badge on OC 2.4.3
+
+**Status:** Open — diagnosis in progress, debug instrumentation committed behind `OCTMUX_DEBUG_SSE=1`
+
+#### a. What was reported
+
+On the anthropic-profile orchestra (OpenCode 2.4.3, v2 backend), the orchestra badge appears and clears
+correctly, but the subagent row (`<agent> [<model>]` with its spinner, under the badge) is never drawn while a
+subagent runs. The live E2E in `.claude/orchestra/sessions/20261130T162907Z-28183/E2E.md` ("Rows under badge")
+ran a `/duo-plan` → `/duo-act` where the Actor ran `sleep 30` as its first step, so the Actor ran for about 30 s
+inside the window the captures covered:
+
+- Badge `♪ orchestra -> plan add a function slow_hello()...` and the mode row present in captures 01 to about 23
+  (11:34:19 to 11:35:20).
+- Subagent row `actor [amazon-bedrock-eu/eu.anthropic.claude-haiku-5-5]` with spinner: **not present in any of
+  51 captures** (about 3 s apart).
+- The run itself is fine: outcome `pass`, scratch commit `7b6d771`, no stale rows after end (`remaining=0`).
+
+Earlier runs (E2E A11, LIVE1 P3) showed the same thing but were too short to judge, so this is the first run
+that proves the row is missing for a long-running Actor.
+
+#### b. What was attempted
+
+- Debug log run: `OCTMUX_DEBUG_SSE=1 ~/.local/bin/octmux --multi-window 2>/tmp/octmux-debug-rows2.log`
+  (`/tmp/octmux-debug-rows2.log`, ephemeral; the excerpt is kept below). The subagent events for the Actor are the
+  following lines, in the log's own order (`/tmp` lines 154–166):
+
+  ```
+  [octmux-debug] v2 subagent call start callID=tooluse_00hSWe00ByPxmAlsOAJw4y
+  [octmux-debug] payload type=session.tool.input.ended directory=<undefined> harness=ses_dced7d7b7ffezAiW2SmvmVJvIB
+  [octmux-debug] payload type=session.tool.called directory=<undefined> harness=ses_dced7d7b7ffezAiW2SmvmVJvIB
+  [octmux-debug] payload type=session.step.streamed directory=<undefined> harness=ses_dced7d7b7ffezAiW2SmvmVJvIB
+  [octmux-debug] payload type=session.created directory=<undefined> harness=ses_dced7d7b7ffezAiW2SmvmVJvIB
+  [octmux-debug] v2 subagent child paired callID=tooluse_00hSWe00ByPxmAlsOAJw4y childID=ses_dced45398ffeCGL5jfkmWXdL9X via=title
+  [octmux-debug] notifySubagentStarted sessionID=ses_dced45398ffeCGL5jfkmWXdL9X agent=actor model=amazon-bedrock-eu/eu.anthropic.claude-haiku-5-5 badgePresent=true queueLen=0
+  [octmux-debug] payload type=session.tool.progress directory=<undefined> harness=ses_dced7d7b7ffezAiW2SmvmVJvIB
+  [octmux-debug] payload type=session.inbox.enqueued directory=<undefined> harness=ses_dced7d7b7ffezAiW2SmvmVJvIB
+  [octmux-debug] payload type=experimental.job.updated directory=<undefined> harness=ses_dced7d7b7ffezAiW2SmvmVJvIB
+  [octmux-debug] payload type=session.tool.success directory=<undefined> harness=ses_dced7d7b7ffezAiW2SmvmVJvIB
+  [octmux-debug] v2 subagent call result callID=tooluse_00hSWe00ByPxmAlsOAJw4y childID=ses_dced45398ffeCGL5jfkmWXdL9X via=session.tool.success childEnded=true
+  [octmux-debug] notifySubagentEnded sessionID=ses_dced45398ffeCGL5jfkmWXdL9X remaining=0
+  ```
+
+- Reading of the excerpt: the start (`notifySubagentStarted`) and the end (`notifySubagentEnded`) both reached the
+  watcher, and the end came from `session.tool.success` (forced end, `withSubagentEnd`). The child session was
+  created after the parent's `session.tool.called`, and the subagent-call start came before it. The log has no
+  timestamps, so the start/end pair cannot be placed against the 3 s capture series.
+- The debug print at `src/app.tsx:1153-1158` prints the **harness** id (`sessionIDRef.current`), not the frame's
+  `sessionID`. So the log cannot show which session each child frame belongs to, and the child's own frames
+  (tool and step events of the Actor) are not visible.
+- The unit tests cover the null-badge queue cleanup (`src/orchestra-watch.test.ts`). The live run did not exercise
+  the queued path (`_updateBadge drain`: 0).
+
+#### c. Open hypotheses
+
+1. **Late start.** The row is pushed only when `session.created` arrives, and in this log that is after
+   `session.tool.called`. If the child session is created late, the row would appear only shortly before its end,
+   which the 3 s captures may have missed. The excerpt does not fix the timing.
+2. **Render or batching.** The row is pushed (`badgePresent=true`), but it is not drawn: the `changed` emit, the
+   React state update, or `StatusLine` does not show the subagent row. The `_updateBadge` / emit invariant in
+   `docs/octmux--orchestra-implementation-details.md` (§Render-side invariants) is the first thing to check.
+
+#### d. Next step
+
+- Add timestamps to the `OCTMUX_DEBUG_SSE` log lines (the watcher and the v2 translator's subagent lines).
+- Log the frame's own `sessionID` per SSE payload in `src/app.tsx` (the print at 1153-1158), so child frames can
+  be attributed to the child session.
+- Re-run the `sleep 30` Actor scenario with a short capture interval (under 1 s), and compare the start/end
+  timestamps with the first capture that shows the badge's subagent row.
+- If the row is pushed and visible in neither the capture nor the render, check the `changed` emit and
+  `StatusLine` subagent-row render.
 
 ---
 
