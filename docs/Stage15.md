@@ -832,7 +832,7 @@ both sides; octmux has no open work on it. The octmux changes:
 ### 2026-12-01--12-02 — Stage 15.7 — Anthropic-profile orchestra on OC 2.4.3: live verification, subagent-end debug log, queue fix
 
 **Implemented by:** Claude Code (Haiku 5.5 via /brain Actor) — 2026-12-01--12-02
-**Commit(s):** `pending` (filled by the follow-up `docs: Stage 15.7 commit hash` commit)
+**Commit(s):** `e842223`
 
 - **Live verification (OpenCode 2.4.3 desktop server, octmux `--multi-window`, oconona `active_profile: anthropic`, Bedrock EU models):**
   - QuestionModal: the Phase 0 interview and the plan-approval form render and answer.
