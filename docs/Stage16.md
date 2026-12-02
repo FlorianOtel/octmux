@@ -17,7 +17,7 @@ context: >
 ### 2026-12-02--22-28 — Stage 16 — RAGNART notebook badge in the status line
 
 **Implemented by:** Claude Code (Claude Haiku 5.5) — 2026-12-02--22-28
-**Commit(s):** `4faefd4`, `pending`
+**Commit(s):** `4faefd4`, `ae6cfe3`
 
 - **`src/ragnart-watch.ts` (new):** `RagnartWatcher`, modelled on `OrchestraWatcher`. Every 5 s, and at once when the OpenCode session id changes, it runs `<renderer> --cwd <local cwd> --session <session id> --format json` through `execFile` with a 2 s timeout. It parses `lines` and emits "changed" only when the lines differ. Empty stdout, a non-zero exit, a timeout, bad JSON, or a wrong shape gives no badge (null) and never throws. A session change during a run drops that run's answer and reruns for the new session. With no renderer path the watcher does nothing. `parseRagnartOutput` is exported for tests.
 - **`src/octmux-config.ts`:** optional `ragnart.statusline` key in `~/.config/octmux/octmux.json`. `~/` expands to the home directory, and a relative path resolves against the config file's directory. The key is absent by default, and then the feature is off. Unknown `ragnart.*` keys fail loudly like the other keys.
