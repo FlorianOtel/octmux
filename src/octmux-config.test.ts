@@ -56,7 +56,7 @@ describe("parseAndValidate (A3)", () => {
 
   test("throws on an unknown nested server key, naming it as server.<key>", () => {
     expect(() => parseAndValidate(`{"server": {"passwrod": "x"}}`)).toThrow(
-      'unknown config key "server.passwrod" — allowed keys are $schema, server.url, server.password, server.directory, server.directoryMap',
+      'unknown config key "server.passwrod" — allowed keys are $schema, server.url, server.password, server.directory, server.directoryMap, ragnart.statusline',
     );
   });
 

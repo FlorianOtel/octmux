@@ -25,13 +25,21 @@ export interface OctmuxConfig {
     // be absolute. Cannot be combined with server.directory.
     directoryMap?: Record<string, string>;
   };
+  // Optional RAGNART notebook badge. Absent: the badge is off.
+  ragnart?: {
+    // Path to ragnart-statusline.sh. "~/" expands to the home directory; a relative path
+    // resolves against the directory holding the config file. Must be absolute after that.
+    statusline?: string;
+  };
 }
 
 // Keys the config file may contain. Anything else is a hard error, so a typo
 // such as "passwrod" fails loudly instead of being silently ignored.
-const ALLOWED_TOP_LEVEL_KEYS: readonly string[] = ["$schema", "server"];
+const ALLOWED_TOP_LEVEL_KEYS: readonly string[] = ["$schema", "server", "ragnart"];
 const ALLOWED_SERVER_KEYS: readonly string[] = ["url", "password", "directory", "directoryMap"];
-const ALLOWED_KEYS_TEXT = "$schema, server.url, server.password, server.directory, server.directoryMap";
+const ALLOWED_RAGNART_KEYS: readonly string[] = ["statusline"];
+const ALLOWED_KEYS_TEXT =
+  "$schema, server.url, server.password, server.directory, server.directoryMap, ragnart.statusline";
 
 // Matches a single OpenCode-style token: {env:NAME} or {file:PATH}.
 // Group 1 is the token kind, group 2 is its argument.
@@ -138,6 +146,22 @@ export function parseAndValidate(raw: string): OctmuxConfig {
       for (const [local, remote] of Object.entries(parsed.server.directoryMap)) {
         requireString(remote, `server.directoryMap["${local}"]`);
       }
+    }
+  }
+
+  if (parsed.ragnart !== undefined) {
+    if (!isPlainObject(parsed.ragnart)) {
+      throw new Error(`config key "ragnart" must be an object`);
+    }
+    for (const key of Object.keys(parsed.ragnart)) {
+      if (!ALLOWED_RAGNART_KEYS.includes(key)) {
+        throw new Error(
+          `unknown config key "ragnart.${key}" — allowed keys are ${ALLOWED_KEYS_TEXT}`,
+        );
+      }
+    }
+    if (parsed.ragnart.statusline !== undefined) {
+      requireString(parsed.ragnart.statusline, "ragnart.statusline");
     }
   }
 
@@ -388,6 +412,16 @@ export function loadOctmuxConfig(
         );
       }
     }
+  }
+
+  // ragnart.statusline: "~/" and relative paths resolve as {file:} paths do. The result must be absolute.
+  const statusline = config.ragnart?.statusline;
+  if (statusline !== undefined) {
+    const resolvedStatusline = resolveFileTokenPath(statusline, configDir);
+    if (!isAbsoluteServerPath(resolvedStatusline)) {
+      throw new Error(`${configPath}: ragnart.statusline must resolve to an absolute path, got "${statusline}"`);
+    }
+    config = { ...config, ragnart: { statusline: resolvedStatusline } };
   }
 
   return { config, path: configPath };

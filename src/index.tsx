@@ -543,6 +543,7 @@ const appElement = (
     onRedraw={() => onRedraw()}
     setPasteCallback={pasteFilter.setPasteCallback}
     singleMode={single}
+    ragnartStatusline={loadedConfig?.config.ragnart?.statusline}
   />
 );
 const inkInstance = render(appElement, { exitOnCtrlC: false, stdin: pasteFilter.stream as unknown as NodeJS.ReadStream });

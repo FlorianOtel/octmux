@@ -25,5 +25,12 @@
     // container with different paths. Must be absolute ("/..." or a drive letter such as "C:\...").
     // Cannot be combined with --worktree. Unset: the local working directory is used.
     // "directory": "/home/florian/projects/octmux"
+  },
+
+  // Optional. RAGNART notebook badge: the status line shows the rows that ragnart-statusline.sh
+  // prints for the session's local working directory. Unset: the badge is off. "~/" expands to your home
+  // directory. The path must point to an executable script on this host (the renderer runs locally).
+  "ragnart": {
+    "statusline": "~/path/to/ragnart-statusline.sh"
   }
 }

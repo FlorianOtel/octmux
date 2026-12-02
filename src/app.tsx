@@ -3,6 +3,7 @@ import { useState, useEffect, useLayoutEffect, useRef, useCallback, useSyncExter
 import type { Backend, CommandInfo } from "./backend/types.ts";
 import { LineEditor } from "./editor.ts";
 import { OrchestraWatcher, type OrchestraBadge } from "./orchestra-watch.ts";
+import { RagnartWatcher, type RagnartBadge } from "./ragnart-watch.ts";
 import type { ReplEvent } from "./events.ts";
 import { mintUserMessageID } from "./message-id.ts";
 import { applyHistory, type HistoryOp } from "./replay.ts";
@@ -99,6 +100,8 @@ type AppProps = {
   onRedraw?: () => void;
   setPasteCallback?: (cb: (text: string) => void) => void;
   singleMode: boolean;
+  // Path to ragnart-statusline.sh from octmux.json (ragnart.statusline). Undefined: the RAGNART badge is off.
+  ragnartStatusline?: string;
 };
 
 /**
@@ -215,6 +218,7 @@ export function App(props: AppProps) {
   const [permMode, setPermMode] = useState<"ask" | "allow" | "deny">(props.singleMode ? "allow" : "ask");
   const [runningCost, setRunningCost] = useState<number>(0);
   const [orchestraBadge, setOrchestraBadge] = useState<OrchestraBadge>(null);
+  const [ragnartBadge, setRagnartBadge] = useState<RagnartBadge>(null);
   const [spinnerFrame, setSpinnerFrame] = useState(0);
   const [gateStates, setGateStates] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(TOGGLES_CONFIG.bindings.map(b => [b.gate, props.singleMode ? false : b.default]))
@@ -230,6 +234,7 @@ export function App(props: AppProps) {
   const ctrlcTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionIDRef = useRef(sessionID);
   const watcherRef = useRef<InstanceType<typeof OrchestraWatcher> | null>(null);
+  const ragnartWatcherRef = useRef<RagnartWatcher | null>(null);
   // Ref mirror of `activeModel` state for use inside applyReplEvents (avoids deps churn).
   const activeModelRef = useRef<{ providerID: string; modelID: string } | null>(null);
   useEffect(() => {
@@ -595,6 +600,25 @@ export function App(props: AppProps) {
   // Update watcher with new session ID when it changes
   useEffect(() => {
     watcherRef.current?.setOcSessionID(sessionID);
+  }, [sessionID]);
+
+  // One-shot: RAGNART notebook badge, off unless octmux.json sets ragnart.statusline.
+  // The watcher runs the shared renderer locally; a session change refreshes it at once.
+  useEffect(() => {
+    const watcher = new RagnartWatcher({ rendererPath: props.ragnartStatusline });
+    ragnartWatcherRef.current = watcher;
+    watcher.on("changed", setRagnartBadge);
+    watcher.start();
+    watcher.setOcSessionID(sessionID);
+    return () => {
+      watcher.dispose();
+      ragnartWatcherRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the renderer path is fixed at startup
+  }, []);
+
+  useEffect(() => {
+    ragnartWatcherRef.current?.setOcSessionID(sessionID);
   }, [sessionID]);
 
   // Spinner tick: advance frame every 250 ms
@@ -2052,6 +2076,7 @@ export function App(props: AppProps) {
           isCompacting={isCompacting}
           runningCost={runningCost}
           orchestraBadge={orchestraBadge}
+          ragnartBadge={ragnartBadge}
           sseHealth={sseHealth}
           spinnerFrame={spinnerFrame}
         />

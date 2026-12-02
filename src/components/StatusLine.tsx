@@ -1,6 +1,7 @@
 import { Text, Box } from "ink";
 import { formatTokens, contextLabel } from "../utils/formatters.ts";
 import type { OrchestraBadge } from "../orchestra-watch.ts";
+import type { RagnartBadge } from "../ragnart-watch.ts";
 
 const SPINNER_GLYPHS = ['◐', '◓', '◑', '◒'] as const;
 const ACTIVITY_FREEZE_MS = 120_000;
@@ -22,6 +23,7 @@ export type StatusLineProps = {
   isCompacting?: boolean;
   runningCost: number;
   orchestraBadge?: OrchestraBadge;
+  ragnartBadge?: RagnartBadge;
   sseHealth?: "ok" | "reconnecting" | "silent";
   spinnerFrame: number;
 };
@@ -38,6 +40,7 @@ export function StatusLine({
   isCompacting,
   runningCost,
   orchestraBadge,
+  ragnartBadge,
   sseHealth,
   spinnerFrame,
 }: StatusLineProps) {
@@ -143,6 +146,11 @@ return (
       {orchestraBadge && orchestraBadge.subagents.length > 5 && (
         <Text color="#d3869b" dimColor>{`+${orchestraBadge.subagents.length - 5} more`}</Text>
       )}
+
+      {/* RAGNART rows: one plain row per renderer line, below the orchestra rows */}
+      {ragnartBadge?.lines.map((line, i) => (
+        <Text key={`ragnart-${i}`}>{line}</Text>
+      ))}
     </Box>
   );
 }
