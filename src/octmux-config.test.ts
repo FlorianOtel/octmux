@@ -457,6 +457,61 @@ describe("loadOctmuxConfig server.directoryMap", () => {
   });
 });
 
+describe("loadOctmuxConfig ragnart.statusline", () => {
+  test("~/ expands to the home directory", () => {
+    const configPath = writeFixture(
+      "cfg-rag-home.json",
+      `{"ragnart": {"statusline": "~/bin/ragnart-statusline.sh"}}`,
+    );
+    expect(loadOctmuxConfig(configPath)!.config.ragnart?.statusline).toBe(
+      join(homedir(), "bin/ragnart-statusline.sh"),
+    );
+  });
+
+  test("a relative path resolves against the config file's directory", () => {
+    const configPath = writeFixture(
+      "cfg-rag-rel.json",
+      `{"ragnart": {"statusline": "scripts/ragnart-statusline.sh"}}`,
+    );
+    expect(loadOctmuxConfig(configPath)!.config.ragnart?.statusline).toBe(
+      join(root, "scripts/ragnart-statusline.sh"),
+    );
+  });
+
+  test("an absolute path passes through unchanged", () => {
+    const configPath = writeFixture(
+      "cfg-rag-abs.json",
+      `{"ragnart": {"statusline": "/opt/ragnart/ragnart-statusline.sh"}}`,
+    );
+    expect(loadOctmuxConfig(configPath)!.config.ragnart?.statusline).toBe(
+      "/opt/ragnart/ragnart-statusline.sh",
+    );
+  });
+
+  test("an unknown ragnart.<key> is rejected with the exact message", () => {
+    expect(() => parseAndValidate(`{"ragnart": {"statusbar": "/opt/x.sh"}}`)).toThrow(
+      'unknown config key "ragnart.statusbar" — allowed keys are $schema, server.url, server.password, server.directory, server.directoryMap, ragnart.statusline',
+    );
+  });
+
+  test("a non-object ragnart is rejected", () => {
+    expect(() => parseAndValidate(`{"ragnart": "/opt/ragnart/ragnart-statusline.sh"}`)).toThrow(
+      'config key "ragnart" must be an object',
+    );
+  });
+
+  test("a non-string ragnart.statusline is rejected", () => {
+    expect(() => parseAndValidate(`{"ragnart": {"statusline": 1}}`)).toThrow(
+      'config key "ragnart.statusline" must be a string',
+    );
+  });
+
+  test("with ragnart absent, the loaded config has no ragnart key", () => {
+    const configPath = writeFixture("cfg-rag-absent.json", `{"server": {"directory": "/srv/x"}}`);
+    expect(loadOctmuxConfig(configPath)!.config).not.toHaveProperty("ragnart");
+  });
+});
+
 describe("mapServerDirectory", () => {
   const map = { "/mnt/nfs": "/Volumes/Disks" };
 

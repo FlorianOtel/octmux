@@ -418,6 +418,7 @@ export function loadOctmuxConfig(
   const statusline = config.ragnart?.statusline;
   if (statusline !== undefined) {
     const resolvedStatusline = resolveFileTokenPath(statusline, configDir);
+    // Defensive guard: resolveFileTokenPath always returns an absolute path, so this is unreachable today.
     if (!isAbsoluteServerPath(resolvedStatusline)) {
       throw new Error(`${configPath}: ragnart.statusline must resolve to an absolute path, got "${statusline}"`);
     }
