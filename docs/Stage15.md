@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Opus 5.5)
-updated_at: 2026-12-18--17-46
+updated_at: 2026-12-18--18-33
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -877,3 +877,14 @@ both sides; octmux has no open work on it. The octmux changes:
 - **Tests:** create sends the default model (and retries a null default first); `pickSendModel` (4 cases); readiness gate (waits past unloaded answers; once per directory; error ends it; off for injected clients). `bun test src/`: 736 pass, 1 fail (pre-existing C1.4, missing `/var/tmp/render-this-as-markdown.md`). `tsc --noEmit`: 47 errors, same as before.
 - **Live check (2026-12-18, OpenCode 2.6.4, Bedrock-only policy):** fresh directory, session created by API and bound to `opencode/deepseek-v4.1-flash-free`, then `octmux --single --resume <id>` → status line `eu.anthropic.claude-opus-5-5 (1M context)`, reply `COLD-OK`. Fresh directory, `octmux --single` → `eu.anthropic.claude-opus-5-5 (1M context)`, reply `NEW-OK`. Before the gate, the cold resume showed `granite-vision-5.0:4b-q4km`.
 - **Upstream:** the server cold-start behaviour is an OpenCode 2.6.4 issue (worth reporting); octmux now works around it.
+
+### 2026-12-18--18-33 — Stage 15.10 — Bundled `@opencode/client` 2.0.28 → 2.6.4
+
+**Implemented by:** Claude Code (Claude Opus 5.5) — 2026-12-18--18-33
+**Commit(s):** `a1e4d3e`
+
+- **Why:** the server on the Mac is OpenCode 2.6.4. octmux warned "OpenCode server 2.6.4 is newer than the bundled client 2.0.28". Operator-approved network install (2026-12-18). `2.6.4` is the npm `latest` tag.
+- **Change:** `package.json` pin `^2.0.28` → `^2.6.4`, `bun.lock` updated by `bun install` (done in a separate worktree, branch `client-264`, so the shared NFS `node_modules` of main stayed on 2.0.28 until the merge). `BUNDLED_OC_CLIENT_VERSION` (`src/protocol-detect.ts`) → `"2.6.4"` (keep-in-sync guard test). Test fixture `compactionCompleted` (`src/backend/v2-queries.test.ts`): dropped `recent: ""`, a field the 2.6.4 `SessionMessageCompactionCompleted` type no longer has. No production code reads it.
+- **No API fixes needed** in `src/`: `tsc --noEmit` is 47 errors, the same set as on 2.0.28 (diffed); `bun test src/`: 736 pass, 1 fail (pre-existing C1.4).
+- **Live check (worktree build, cold directory):** status line `eu.anthropic.claude-opus-5-5 (1M context)`, no version warning, reply `C264-OK`.
+- **Note:** `bun install` of the full tree on the NFS volume took ~955 s from the Mac. Long platform-independent steps like this should run from the Linux host (operator, 2026-12-18).
