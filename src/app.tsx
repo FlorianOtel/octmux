@@ -11,6 +11,7 @@ import { mintUserMessageID } from "./message-id.ts";
 import { applyHistory, type HistoryOp } from "./replay.ts";
 import { formatLine } from "./blocks.ts";
 import { parseShowCommand, parseBlockOutputCommand, parseExitCommand, parseRenameCommand, parseModelCommand, parseHelpCommand, parseNewCommand, parseCompactCommand, parseSessionsCommand, parseForkCommand, parseResyncCommand, parseUndoCommand, parseRedoCommand, parseRewindCommand } from "./commands.ts";
+import { parseSendCommand, resolveSendTarget } from "./send-command.ts";
 import type { Renderer } from "./renderer/types.ts";
 import { loadTogglesConfig, getToggleDefaults, rendererGateKey, type ToggleBinding } from "./config.ts";
 import { PromptInput } from "./components/PromptInput.tsx";
@@ -1733,6 +1734,42 @@ export function App(props: AppProps) {
         } catch (err) {
           renderer.commitSystemMessage(`rename failed: ${err instanceof Error ? err.message : String(err)}`);
         }
+      }
+      return;
+    }
+    // Stage 15.13: /send [--queue] <session> <text> — prompt another session on the same server. The message is
+    // tagged with metadata.sessionOrigin (this session). Local command: nothing is sent into this session.
+    const sendResult = parseSendCommand(text);
+    if (sendResult.handled) {
+      renderer.commitUserInput(text);
+      if ("error" in sendResult) {
+        renderer.commitSystemMessage(sendResult.error);
+        return;
+      }
+      try {
+        let candidates = ((await props.backend.session.list()) ?? []).map((s) => ({ id: s.id, title: s.title }));
+        // A full id of a session outside this directory is not in the list: look it up directly.
+        if (sendResult.target.startsWith("ses_") && !candidates.some((s) => s.id === sendResult.target)) {
+          const direct = await props.backend.session.get(sendResult.target);
+          if (direct) candidates = [...candidates, { id: direct.id, title: direct.title }];
+        }
+        const resolved = resolveSendTarget(sendResult.target, candidates, sessionID);
+        if (!resolved.ok) {
+          renderer.commitSystemMessage(`/send: ${resolved.error}`);
+          return;
+        }
+        await props.backend.session.sendPrompt({
+          sessionID: resolved.session.id,
+          text: sendResult.text,
+          metadata: { sessionOrigin: { sessionID }, sentBy: "octmux" },
+          ...(sendResult.queue ? { delivery: "queue" as const } : {}),
+        });
+        const title = resolved.session.title ? ` "${resolved.session.title}"` : "";
+        renderer.commitSystemMessage(
+          `▷ sent to ${resolved.session.id.slice(0, 12)}${title}${sendResult.queue ? " (queued)" : ""}`,
+        );
+      } catch (err) {
+        renderer.commitSystemMessage(`/send failed: ${err instanceof Error ? err.message : String(err)}`);
       }
       return;
     }

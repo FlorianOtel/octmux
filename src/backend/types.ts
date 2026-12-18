@@ -198,7 +198,16 @@ export interface BackendSession {
    * Sends a prompt without awaiting the turn. `promptID` is the message ID octmux minted for the prompt,
    * and `model` is the per-prompt model override when given.
    */
-  sendPrompt(options: { sessionID: string; text: string; promptID?: string; model?: ModelRef }): Promise<void>;
+  sendPrompt(options: {
+    sessionID: string;
+    text: string;
+    promptID?: string;
+    model?: ModelRef;
+    /** Stage 15.13: stored on the message; the model does not see it (e.g. `sessionOrigin` for `/send`). */
+    metadata?: Record<string, unknown>;
+    /** Stage 15.13: server delivery mode. Omitted = the server default ("steer"). */
+    delivery?: "steer" | "queue";
+  }): Promise<void>;
 
   /**
    * Sets the session-level model. `V2Backend` sends it through `ensureModel`, which skips a model

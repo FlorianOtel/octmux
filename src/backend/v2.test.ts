@@ -1520,3 +1520,27 @@ describe("V2Backend revert operations (Stage 15.6)", () => {
     ]);
   });
 });
+
+describe("V2Backend.session.sendPrompt metadata and delivery (Stage 15.13, /send)", () => {
+  test("passes metadata and delivery through to session.prompt", async () => {
+    const { client, calls } = makeFake({ "session.prompt": {} });
+    const backend = new V2Backend(BASE, CWD, client);
+    await backend.session.sendPrompt({
+      sessionID: "ses_target",
+      text: "hi",
+      metadata: { sessionOrigin: { sessionID: "ses_me" }, sentBy: "octmux" },
+      delivery: "queue",
+    });
+    expect(calls).toEqual([
+      {
+        method: "session.prompt",
+        input: { sessionID: "ses_target", text: "hi", metadata: { sessionOrigin: { sessionID: "ses_me" }, sentBy: "octmux" }, delivery: "queue" },
+      },
+    ]);
+  });
+  test("omits metadata and delivery when not given", async () => {
+    const { client, calls } = makeFake({ "session.prompt": {} });
+    await new V2Backend(BASE, CWD, client).session.sendPrompt({ sessionID: "ses_t", text: "x" });
+    expect(calls[0]!.input).toEqual({ sessionID: "ses_t", text: "x" });
+  });
+});

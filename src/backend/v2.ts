@@ -464,7 +464,9 @@ export class V2Backend implements Backend {
             sessionID: options.sessionID,
             text: options.text,
             ...(options.promptID !== undefined ? { id: options.promptID } : {}),
-          }),
+            ...(options.metadata !== undefined ? { metadata: options.metadata } : {}),
+            ...(options.delivery !== undefined ? { delivery: options.delivery } : {}),
+          } as Parameters<OpenCodeClient["session"]["prompt"]>[0]),
         );
       },
 

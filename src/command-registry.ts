@@ -20,6 +20,11 @@ export const COMMANDS: CommandSpec[] = [
     description: "rename the current session",
   },
   {
+    name: "/send",
+    usage: "/send [--queue] <session> <text>",
+    description: "send a prompt to another session on the server (id, id prefix or \"title\")",
+  },
+  {
     name: "/model",
     usage: "/model [<provider>/<model>]",
     description: "list providers/models (no arg) or set the active model",
