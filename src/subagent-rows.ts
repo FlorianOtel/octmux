@@ -14,12 +14,6 @@ export type PlainSubagentRow = {
   lastActivityAt: number;
 };
 
-/** Adds a row for a newly detected child. A child already listed is kept as it is. */
-export function addPlainRow(rows: PlainSubagentRow[], row: PlainSubagentRow): PlainSubagentRow[] {
-  if (rows.some((r) => r.sessionID === row.sessionID)) return rows;
-  return [...rows, row];
-}
-
 /**
  * Adds a row for a running child, or refreshes the agent and description of the row already listed (Stage 15.12). The
  * job frame repeats while the child runs, so a repeat keeps the row's place and activity time. Returns the same array

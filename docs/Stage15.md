@@ -932,7 +932,7 @@ Base: `main` at `5ac1daf` (the redacted history; the Stage 15.10 entry cites its
 ### 2026-12-18--19-21 — Stage 15.12 — Background subagent rows and result line driven by the server's job and inbox frames, OpenCode 2.6.4
 
 **Implemented by:** Claude Code (Claude Haiku 5.5 via /brain Actor, Claude Opus 5.5 orchestrating) — 2026-12-18--19-21
-**Commit(s):** `4954966`, docs commit (this entry)
+**Commit(s):** `4954966`, `0ebf690`
 
 Base: `main` at `e124ccc`.
 

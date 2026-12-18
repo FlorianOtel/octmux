@@ -801,6 +801,23 @@ No `session.step.*` frame falls inside that window. The stored compaction item h
 
 **Model select.** See §4.3.
 
+### 4.13 Background subagent jobs and results (OpenCode 2.6.4, live capture 2026-12-18)
+
+One `subagent` dispatch, with P the parent session id and C the child session id. Frames in order:
+
+1. `session.tool.called` (P), the `subagent` tool call.
+2. `session.created` (C), with `parentID` P.
+3. `session.tool.progress` (P), carrying `metadata.sessionID` C.
+4. `experimental.job.updated` (P), `info` of `{kind:"subagent", id, sessionID:P, status:"running", childSessionID:C, agent, description, title, time}`.
+5. `session.tool.success` (P), sent immediately after the job starts. The child runs after this frame; the call does not wait for it.
+6. `session.inbox.enqueued` (P), with `inboxID` and `item` of `{type:"synthetic", payload:{text, description, metadata:{source:"subagent", childID:C, agent, state}}}`. `text` is `<background-result kind="subagent" sessionID=P state=… description=…>…</background-result>`. The frame carries `durable {aggregateID: P, seq, version}`.
+7. `experimental.job.updated` (P), `status:"completed"` with `time.completed` set.
+8. `session.inbox.delivered` (P), with the same `inboxID`.
+
+- `experimental.job.updated` frames carry no `durable` field. They are non-durable.
+- `session.inbox.enqueued` is the only durable frame of the result path. No `session.synthetic` frame is sent.
+- The result reaches the parent as a synthetic inbox item, so a client that renders results from the inbox must handle `type:"synthetic"` with `metadata.source:"subagent"`.
+
 ## 5. REST shapes observed
 
 Route paths and methods come from `node_modules/@opencode/client/dist/chunks/service-probe-ecs5ftka.js`. The drivers of captures 2, 3 and 3b logged HTTP statuses for most calls (`v2-capture-2/driver.log`, `v2-capture-3/driver.log`, `v2-capture-3/driver-phase2.log`, `v2-capture-3/driver-phase3.log`, `v2-capture-3b/driver.log`). Capture 3 also logged the query strings it used (`v2-capture-3/driver-phase2.log:7–8`, `:31`). Captures 1 and 2 did not record query strings, except where stated.

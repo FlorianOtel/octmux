@@ -2,18 +2,11 @@
  * Tests for the plain subagent row helpers (src/subagent-rows.ts), Stage 15.11.
  */
 import { describe, expect, test } from "bun:test";
-import { addPlainRow, removePlainRow, touchPlainRow, upsertPlainRow, type PlainSubagentRow } from "./subagent-rows.ts";
+import { removePlainRow, touchPlainRow, upsertPlainRow, type PlainSubagentRow } from "./subagent-rows.ts";
 
 const row = (sessionID: string, ts = 1): PlainSubagentRow => ({ sessionID, agent: "general", model: "p/m", lastActivityAt: ts });
 
 describe("plain subagent rows (Stage 15.11)", () => {
-  test("addPlainRow appends a new child and keeps an existing one as the same array", () => {
-    const rows = addPlainRow([], row("a"));
-    expect(rows.map((r) => r.sessionID)).toEqual(["a"]);
-    expect(addPlainRow(rows, row("a", 9))).toBe(rows);
-    expect(addPlainRow(rows, row("b")).map((r) => r.sessionID)).toEqual(["a", "b"]);
-  });
-
   test("removePlainRow drops the ended child, and returns the same array when none matches", () => {
     const rows = [row("a"), row("b")];
     expect(removePlainRow(rows, "a").map((r) => r.sessionID)).toEqual(["b"]);
