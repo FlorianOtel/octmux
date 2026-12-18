@@ -32,7 +32,7 @@ import { formatForeignRevertLine, formatRedoLine, formatRevertBanner, formatReve
 import { SlashCompletionOverlay } from "./components/SlashCompletionOverlay.tsx";
 import { ToggleStatusLine } from "./components/ToggleStatusLine.tsx";
 import { expandCommands, setServerCommands } from "./command-registry.ts";
-import { fetchGitBranch, getContextWindow, getToolCallSupport, getDefaultModel, prettyModelName, contextLabel, validateModel, deriveProjectName, abandonHint, formatRunEnded } from "./utils/formatters.ts";
+import { fetchGitBranch, getContextWindow, getToolCallSupport, getDefaultModel, resolveSendModel, prettyModelName, contextLabel, validateModel, deriveProjectName, abandonHint, formatRunEnded } from "./utils/formatters.ts";
 
 const TOGGLES_CONFIG = loadTogglesConfig();
 
@@ -1910,12 +1910,17 @@ export function App(props: AppProps) {
       }
     }
 
+    // Stage 15.8: with no active model (the startup seed found no server default), ask the server
+    // default once more. A default found here becomes the active model too.
+    const sendModel = await resolveSendModel(activeModel, props.backend);
+    if (sendModel && !activeModel) setActiveModel(sendModel);
+
     try {
       await props.backend.session.sendPrompt({
         sessionID,
         text,
         promptID: ownID,
-        model: activeModel ?? undefined,
+        model: sendModel ?? undefined,
       });
     } catch (err) {
       setIsGenerating(false);

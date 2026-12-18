@@ -208,6 +208,19 @@ export async function getToolCallSupport(
 }
 
 /**
+ * The model a prompt is sent with: the active model when one is set, otherwise the server default.
+ * The startup seed can miss the default (OpenCode 2.6.4 answers a cold-start `model.default()` with
+ * null), so the send path asks once more here. Null when the server has no default; the send then
+ * goes out without a model, as before.
+ */
+export async function resolveSendModel(
+  activeModel: { providerID: string; modelID: string } | null,
+  backend: Backend,
+): Promise<{ providerID: string; modelID: string } | null> {
+  return activeModel ?? (await getDefaultModel(backend));
+}
+
+/**
  * Get the default model from the OC server config.
  * Calls backend.getDefaultModelConfig(), reads config.model (e.g. "sohoai/glm-5.1"),
  * and splits on the first "/" to extract providerID/modelID.

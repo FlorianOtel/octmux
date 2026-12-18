@@ -63,6 +63,13 @@ import {
 type CallOutcome<T> = { ok: true; value: T } | { ok: false };
 
 /**
+ * How often `getDefaultModelConfig` repeats a `model.default()` that answered `data: null`, and the
+ * pause before each repeat. The null answer is a server cold start (OpenCode 2.6.4), so it clears fast.
+ */
+const DEFAULT_MODEL_NULL_RETRIES = 2;
+const DEFAULT_MODEL_NULL_RETRY_DELAY_MS = 250;
+
+/**
  * Runs one SDK call and converts an error status into `{ ok: false }`.
  *
  * Only a `Transport` failure (the fetch itself rejected) is rethrown, as the BackendSession convention
@@ -642,7 +649,13 @@ export class V2Backend implements Backend {
    * rest. Nothing is logged or kept. Do not change it to pass the response through.
    */
   async getDefaultModelConfig(): Promise<{ data?: { model?: string } }> {
-    const outcome = await attempt(() => this.client.model.default({ location: { directory: this.cwd } }));
+    // OpenCode 2.6.4 answers the first call for a directory it has not seen with `data: null`, and the
+    // next call returns the resolved default. Repeat the null answer a few times before giving up.
+    let outcome = await attempt(() => this.client.model.default({ location: { directory: this.cwd } }));
+    for (let retry = 0; retry < DEFAULT_MODEL_NULL_RETRIES && outcome.ok && outcome.value.data === null; retry++) {
+      await new Promise((resolve) => setTimeout(resolve, DEFAULT_MODEL_NULL_RETRY_DELAY_MS));
+      outcome = await attempt(() => this.client.model.default({ location: { directory: this.cwd } }));
+    }
     if (!outcome.ok || outcome.value.data === null) return {};
     const { providerID, id } = outcome.value.data;
     return { data: { model: `${providerID}/${id}` } };

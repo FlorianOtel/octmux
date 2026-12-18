@@ -2,8 +2,9 @@ import { test, expect, describe, afterAll } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deriveProjectName, abandonHint, formatRunEnded } from "./formatters.ts";
+import { deriveProjectName, abandonHint, formatRunEnded, resolveSendModel } from "./formatters.ts";
 import type { OrchestraBadge } from "../orchestra-watch.ts";
+import type { Backend } from "../backend/types.ts";
 
 // fetchGitBranch runs while Ink is mounted. Any stderr the git child writes
 // reaches the real terminal, so the contract is: no stderr output at all.
@@ -109,5 +110,40 @@ describe("formatRunEnded", () => {
       .toBe("orchestra brain run ended: block · 1 parser warning (a)");
     expect(formatRunEnded({ mode: "brain", parserWarnings: [w("a"), w("a"), w("b"), w("c"), w("d")] }))
       .toBe("orchestra brain run ended · 5 parser warnings (a, b, c, …)");
+  });
+});
+
+describe("resolveSendModel (OpenCode 2.6.4 cold start: lazy server default on send)", () => {
+  const DEFAULT = { providerID: "amazon-bedrock-eu", modelID: "eu.anthropic.claude-opus-5-5" };
+  const ACTIVE = { providerID: "sohoai", modelID: "glm-5.1" };
+
+  /** A backend whose getDefaultModelConfig answers `answers` in order; the count is recorded. */
+  function backendWith(answers: Array<{ data?: { model?: string } }>) {
+    const state = { calls: 0 };
+    const backend = {
+      getDefaultModelConfig: async () => {
+        state.calls++;
+        return answers.shift() ?? {};
+      },
+    } as unknown as Backend;
+    return { backend, state };
+  }
+
+  test("with no active model, sends with the server default that the lazy fetch finds", async () => {
+    const { backend, state } = backendWith([{ data: { model: "amazon-bedrock-eu/eu.anthropic.claude-opus-5-5" } }]);
+    expect(await resolveSendModel(null, backend)).toEqual(DEFAULT);
+    expect(state.calls).toBe(1);
+  });
+
+  test("with no active model and no server default, returns null so the send goes out as before", async () => {
+    const { backend, state } = backendWith([{}]);
+    expect(await resolveSendModel(null, backend)).toBeNull();
+    expect(state.calls).toBe(1);
+  });
+
+  test("with an active model, uses it and does not ask the server", async () => {
+    const { backend, state } = backendWith([{ data: { model: "amazon-bedrock-eu/eu.anthropic.claude-opus-5-5" } }]);
+    expect(await resolveSendModel(ACTIVE, backend)).toEqual(ACTIVE);
+    expect(state.calls).toBe(0);
   });
 });

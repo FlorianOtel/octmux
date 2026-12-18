@@ -2,8 +2,8 @@
 title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
-updated_by: Claude Code (Haiku 5.5 via /brain Actor)
-updated_at: 2026-12-01--12-02
+updated_by: Claude Code (Claude Haiku 5.5, orchestrated by Claude Opus 5.5)
+updated_at: 2026-12-18--16-12
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -847,3 +847,17 @@ both sides; octmux has no open work on it. The octmux changes:
 - **Tests:** `bun test src/`: 698 pass, 1 fail. The failure is `C1.4 commit-on-end byte-equal invariant` (ENOENT on `/var/tmp/render-this-as-markdown.md`), unrelated to this stage.
 - **Build:** `BUN=/opt/homebrew/bin/bun bash scripts/build.sh`. `dist/octmux` is Mach-O arm64 and is copied to `~/.local/bin/octmux`.
 - **Docs:** `docs/octmux--orchestra-implementation-details.md` now describes the v2 reality: the badge comes from `metadata.orchestra`, the subagent rows from the v2 translator, and the v1 sections are marked as history.
+
+### 2026-12-18--16-12 — Stage 15.8 — Null cold-start `model.default()` retry and lazy default on send (OpenCode 2.6.4)
+
+**Implemented by:** Claude Code (Claude Haiku 5.5, orchestrated by Claude Opus 5.5) — 2026-12-18--16-12
+**Commit(s):** pending (the follow-up docs commit adds the hash)
+
+- **Bug:** on OpenCode 2.6.4 the first `GET /api/model/default` for a directory the server has not seen answers `{location, data: null}`. The next call returns the resolved default. `getDefaultModelConfig` mapped the null to `{}`, so the startup seed found no default, `activeModel` stayed null, and `sendPrompt` went out with `model: undefined`. The server then used its built-in `opencode/deepseek-v4.1-flash-free`, which the Bedrock-only policy blocks (`ModelUnavailableError`, `provider.no-route`).
+- **`src/backend/v2.ts`:** `getDefaultModelConfig` repeats a null answer up to 2 times, 250 ms apart (`DEFAULT_MODEL_NULL_RETRIES`, `DEFAULT_MODEL_NULL_RETRY_DELAY_MS`). An error status is not retried. A persistent null still returns `{}`.
+- **`src/utils/formatters.ts`:** `resolveSendModel(activeModel, backend)` returns the active model, or else asks `getDefaultModel` once. It returns null when the server has no default.
+- **`src/app.tsx`:** the prompt send path calls `resolveSendModel`. A default found there also becomes the active model and is the model sent. With no default the send goes out without a model, as before. The validation block above it is unchanged.
+- **Tests:** 4 in `src/backend/v2.test.ts` (null then resolved, persistent null, resolved on the first call, error status) and 3 in `src/utils/formatters.test.ts` (`resolveSendModel`). The `App` send path is not rendered by the test suite, so `resolveSendModel` is the unit that covers the lazy path.
+- **Cost:** a server with no default at all adds about 500 ms to each prompt sent while `activeModel` is null (two retries). A server with a default is unaffected.
+- **Tests:** `bun test src/`: 726 pass, 1 fail. The failure is the `C1.4 commit-on-end byte-equal invariant` (ENOENT on `/var/tmp/render-this-as-markdown.md`), which fails on the unchanged tree too.
+- **Build:** `BUN=/opt/homebrew/bin/bun bash scripts/build.sh`. `dist/octmux` is Mach-O arm64.

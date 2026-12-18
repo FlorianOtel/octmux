@@ -1115,6 +1115,53 @@ describe("V2Backend.getDefaultModelConfig (SECURITY: only the two IDs survive)",
   });
 });
 
+describe("V2Backend.getDefaultModelConfig retries a null cold-start answer (OpenCode 2.6.4)", () => {
+  const RESOLVED = {
+    location: { directory: CWD },
+    data: { id: "eu.anthropic.claude-opus-5-5", modelID: "eu.anthropic.claude-opus-5-5", providerID: "amazon-bedrock-eu", name: "Opus" },
+  };
+  const NULL_ANSWER = { location: { directory: CWD }, data: null };
+
+  /** Replaces model.default with one that answers from `answers` in order, recording each call. */
+  function sequencedDefault(answers: unknown[]) {
+    const { client, calls } = makeFake();
+    const model = client.model as unknown as { default: (input: unknown) => Promise<unknown> };
+    model.default = async (input: unknown) => {
+      calls.push({ method: "model.default", input });
+      return answers.shift();
+    };
+    return { client, calls };
+  }
+
+  test("a null answer followed by a resolved default returns the model", async () => {
+    const { client, calls } = sequencedDefault([NULL_ANSWER, RESOLVED]);
+    const backend = new V2Backend(BASE, CWD, client);
+    expect(await backend.getDefaultModelConfig()).toEqual({ data: { model: "amazon-bedrock-eu/eu.anthropic.claude-opus-5-5" } });
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a persistent null answer returns {} after the two retries (three calls in all)", async () => {
+    const { client, calls } = sequencedDefault([NULL_ANSWER, NULL_ANSWER, NULL_ANSWER, RESOLVED]);
+    const backend = new V2Backend(BASE, CWD, client);
+    expect(await backend.getDefaultModelConfig()).toEqual({});
+    expect(calls).toHaveLength(3);
+  });
+
+  test("a resolved answer on the first call is not retried", async () => {
+    const { client, calls } = sequencedDefault([RESOLVED]);
+    const backend = new V2Backend(BASE, CWD, client);
+    expect((await backend.getDefaultModelConfig()).data).toEqual({ model: "amazon-bedrock-eu/eu.anthropic.claude-opus-5-5" });
+    expect(calls).toHaveLength(1);
+  });
+
+  test("an error status is not retried and returns {}", async () => {
+    const { client, calls } = makeFake({ "model.default": new Error("HTTP 500") });
+    const backend = new V2Backend(BASE, CWD, client);
+    expect(await backend.getDefaultModelConfig()).toEqual({});
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe("V2Backend.listCommands (capture §4.12 and §5 /api/command GET)", () => {
   test("calls command.list with the location and maps entries to the CommandInfo shape", async () => {
     const { client, calls } = makeFake({
