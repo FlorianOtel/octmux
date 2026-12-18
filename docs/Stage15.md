@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Haiku 5.5)
-updated_at: 2026-12-18--20-28
+updated_at: 2026-12-18--20-34
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -988,3 +988,17 @@ event that never arrives.
 - **Tests:** `src/send-command.test.ts` (parse: id, `--queue`, quoted title, usage errors, multi-line text; resolve: exact id, prefix with and without `ses_`, ambiguity, case-insensitive title, self excluded, short prefixes). `v2.test.ts`: metadata and delivery reach `session.prompt`, and are omitted when unset. `bun test src/`: 794 pass, 1 fail (pre-existing C1.4). `tsc --noEmit`: 47, unchanged.
 - **Live check (OpenCode 2.6.4):** from octmux, `/send "relay target" …` → "▷ sent to ses_… \"relay target\"", target answered; `/send --queue <6-char prefix> …` → "(queued)", target answered; `/send <full id in another directory> …` → delivered, target answered. Each target's user message had `metadata.sessionOrigin.sessionID` = the octmux session. An unknown target and a bare `/send` print the error and usage lines.
 - **Notes:** the first Enter on a `/` command goes to the slash-completion overlay (existing behaviour), so a typed `/send …` needs a second Enter. The session list is per directory, so on macOS a session created under `/tmp/…` is not listed for an octmux running in `/private/tmp/…` (the same directory, resolved); use the full id there.
+
+### 2026-12-18--20-34 — Stage 15.14 — Multiselect form answers; re-open a form whose reply was rejected
+
+**Implemented by:** Claude Code (Claude Opus 5.5) — 2026-12-18--20-34
+**Commit(s):** `c6a5a07`
+
+- **Report:** answering an agent's question form in octmux failed with `[form reply failed] FormInvalidAnswerError: Expected string array for form field: q2`, and the session then hung, even after a re-submit.
+- **Cause 1 (answer type):** OpenCode 2.6.4 forms have a `multiselect` field type whose answer must be a `string[]`. octmux knew only `string`, `number` and `boolean`, and sent the picked option as a plain string, which the server rejects (`POST …/form/{id}/reply` → 400).
+- **Cause 2 (hang):** octmux closed the form and marked its id done *before* the reply, and kept it so after a failure. The server kept the form pending, so the session kept waiting on it, and discovery never re-offered it in this process.
+- **Fix (`src/components/form-modal-logic.ts`):** `answerForKey` handles `multiselect`: option numbers separated by commas and/or spaces (`1,3`, `1 3`) select those options (typed order, no duplicates) → `string[]`; with `custom`, other text → `[text]`; out-of-range numbers and blanks are errors. `answerInstruction` reads "Press one or more of 1–N (e.g. 1,3)…". New `shouldReopenFormAfterReplyError(message)`: true unless the error says the form is gone or already closed.
+- **Fix (`src/app.tsx`):** after a failed `replyForm`, the same form is re-opened (its id unmarked) with "▶ Form re-opened: <title> — answer again, or Esc to cancel it", unless the form is gone or another form is open. Esc cancels the form on the server, which unblocks the session.
+- **`src/events.ts`:** `FormField.type` doc lists `multiselect`.
+- **Tests:** multiselect (one number, several with commas/spaces/duplicates, out of range, custom text, no custom, blank, instruction, `buildAnswer` keeps the array); `shouldReopenFormAfterReplyError` (invalid answer → re-open; not-found/answered/404 → no). `bun test src/`: 804 pass, 1 fail (pre-existing C1.4). `tsc --noEmit`: 47, unchanged.
+- **Live check (OpenCode 2.6.4):** the agent asked one multiselect question (Red, Green, Blue); the modal footer read "Press one or more of 1–3 (e.g. 1,3) or type a custom answer · Enter to submit form · Esc to cancel"; answering `1,3` was accepted, and the agent replied `PICKED=Red,Blue`. The re-open path is covered by unit tests only (with the type fix, the server no longer rejects the answer).
