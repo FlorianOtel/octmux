@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Haiku 5.5)
-updated_at: 2026-12-18--18-51
+updated_at: 2026-12-18--20-28
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -974,3 +974,17 @@ event that never arrives.
   fires on the live path only, since the resync ops carry no `subagent` field.
 - **Not touched.** The orchestra badge path (`src/orchestra-watch.ts`), and the open item in `docs/TODO.md` on orchestra-badge
   subagent rows.
+
+### 2026-12-18--20-28 — Stage 15.13 — `/send`: prompt another session on the same server
+
+**Implemented by:** Claude Code (Claude Opus 5.5) — 2026-12-18--20-28
+**Commit(s):** `2d74ec0`
+
+- **What:** `/send [--queue] <session> <text>` delivers `<text>` as a user prompt to another OpenCode session on the same server, which then runs a turn. This is the client-side counterpart of the agent-side `opencode.session.prompt` that a model reaches inside `execute` (verified on OpenCode 2.6.4: a session prompted another, and the target answered).
+- **Target:** a full session id (looked up directly when it is outside this directory), a unique id prefix (at least 4 characters, `ses_` optional), or a unique session title (case-insensitive, exact; quote titles with spaces). The current session is never a target. Errors: no match, ambiguous prefix or title (the candidates are listed), usage.
+- **Delivery:** default = the server's `steer` (before the target's next model call). `--queue` = `delivery: "queue"` (after the target's current work).
+- **Metadata:** the message carries `metadata.sessionOrigin.sessionID` (the sending session) and `sentBy: "octmux"`. The target's model does not see metadata; clients can show who sent it. The target keeps its own model, and `/send` does not switch the current session.
+- **Code:** `src/send-command.ts` (`parseSendCommand`, `resolveSendTarget`, pure). `src/app.tsx` handler after `/rename`. `BackendSession.sendPrompt` gains optional `metadata` and `delivery`, passed through to `session.prompt` in `src/backend/v2.ts`. `/send` is in the command registry (`/help`, completion).
+- **Tests:** `src/send-command.test.ts` (parse: id, `--queue`, quoted title, usage errors, multi-line text; resolve: exact id, prefix with and without `ses_`, ambiguity, case-insensitive title, self excluded, short prefixes). `v2.test.ts`: metadata and delivery reach `session.prompt`, and are omitted when unset. `bun test src/`: 794 pass, 1 fail (pre-existing C1.4). `tsc --noEmit`: 47, unchanged.
+- **Live check (OpenCode 2.6.4):** from octmux, `/send "relay target" …` → "▷ sent to ses_… \"relay target\"", target answered; `/send --queue <6-char prefix> …` → "(queued)", target answered; `/send <full id in another directory> …` → delivered, target answered. Each target's user message had `metadata.sessionOrigin.sessionID` = the octmux session. An unknown target and a bare `/send` print the error and usage lines.
+- **Notes:** the first Enter on a `/` command goes to the slash-completion overlay (existing behaviour), so a typed `/send …` needs a second Enter. The session list is per directory, so on macOS a session created under `/tmp/…` is not listed for an octmux running in `/private/tmp/…` (the same directory, resolved); use the full id there.
