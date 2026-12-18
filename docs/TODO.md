@@ -3,7 +3,7 @@ title: "octmux — open issues and deferred work"
 created_at: 2026-05-20--19-30
 created_by: Claude Code (Claude Sonnet 4.6)
 updated_by: Claude Code (Haiku 5.5 via /brain Actor)
-updated_at: 2026-12-01--12-00
+updated_at: 2026-12-18--22-32
 context: >
   Tracks UX papercuts, known limitations, and deferred work that were
   identified during development but not resolved in the session where they
@@ -18,7 +18,7 @@ context: >
 
 ### 2026-12-01--12-00 — Subagent rows not rendered under the orchestra badge on OC 2.4.3
 
-**Status:** Open — diagnosis in progress, debug instrumentation committed behind `OCTMUX_DEBUG_SSE=1`
+**Status:** Closed 2026-12-18 (Stage 15.15, `6140a3e`). Resolution: the badge draws one row per running worker from `metadata.orchestra.workers` (oconona v8.10.0), not from the subagent events. The cause was that a v2 `subagent` call ends at once, which removed the event-driven row at once. Live-checked on OC 2.6.4 (anthropic profile). The debug instrumentation behind `OCTMUX_DEBUG_SSE=1` remains in place. The rows-from-events path is inert for the orchestra badge.
 
 #### a. What was reported
 

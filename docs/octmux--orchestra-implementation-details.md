@@ -3,7 +3,7 @@ title: "octmux orchestra consumer contract (v2): cost path, badge over the API, 
 created_at: 2026-06-03--16-50
 created_by: Claude Code (Claude Opus 4.7 1M context)
 updated_by: Claude Code (Haiku 5.5 via /brain Actor)
-updated_at: 2026-12-01--12-00
+updated_at: 2026-12-18--22-34
 context: >
   Consumer-side reference for the cost display and the orchestra badge in octmux, on the OpenCode v2 backend. Mirrors
   oconona's docs/oconona--provider-contract-details.md (the provider spec) from the other end. Originally written for
@@ -115,6 +115,20 @@ oconona publishes the run state on the harness session's `metadata.orchestra` (c
 
 - A run that stops without a final `active: false` write keeps its badge until the entry is more than 24 h old.
 - The badge and rows update on the 5 s poll (badge) or on the event stream (rows), not on each oconona write.
+
+---
+
+## Worker rows — `metadata.orchestra.workers` (Stage 15.15)
+
+**The orchestra badge no longer draws its rows from the subagent events below.** A v2 `subagent` call ends at once, so the event-driven row ended at once too. The rows now come from the harness session's `metadata.orchestra.workers`, which oconona v8.10.0 publishes (contract: oconona `docs/oconona--provider-contract-details.md` §v8.10.0).
+
+- **Source.** `src/backend/v2-orchestra.ts` parses `workers` defensively (malformed entries are dropped; other fields get defaults), and `startedAt` is read with the rest of the state. `src/orchestra-watch.ts` reads the state on each poll and builds one row per running worker, plus a "main" row for the orchestrator (the `OrchestraBadge.main` and `OrchestraBadge.workers` fields). The poll is 2 s while a run badge shows, 5 s when idle.
+- **Row.** `<role, padded to 16> <provider/short model> · <activity> · ctx <used>/<limit> (<pct>%) · <elapsed> · <tokens> tok`, with no cost. Formatting is in `src/components/StatusLine.tsx` and `src/utils/formatters.ts`. Five rows, then "+N more".
+- **Σ$.** The running cost is the session's own cost plus every descendant's, from the server's session tree (`src/backend/v2-cost.ts`, `RunningCostWalk`). The walk is `parentID`-based, with a depth bound of 6, a cycle guard, keep-last on failure, and listings reused for 3 s. It does not depend on the `workers` list.
+- **Inert.** `notifySubagentStarted/Ended` remain in `orchestra-watch.ts` but are not called on the orchestra path. `subagent-rows.ts` does not depend on them.
+- **Known limit.** A worker that starts and ends inside one 3 s publisher tick never appears in `workers`, so it gets no row. Its cost still counts in Σ$.
+
+The event-driven section below is the Stage 15.11 / 15.12 path. It still produces the plain (non-orchestra) subagent rows, and it is kept here as history for the orchestra badge.
 
 ---
 

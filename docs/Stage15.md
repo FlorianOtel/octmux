@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Haiku 5.5)
-updated_at: 2026-12-18--20-34
+updated_at: 2026-12-18--22-32
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -1002,3 +1002,23 @@ event that never arrives.
 - **`src/events.ts`:** `FormField.type` doc lists `multiselect`.
 - **Tests:** multiselect (one number, several with commas/spaces/duplicates, out of range, custom text, no custom, blank, instruction, `buildAnswer` keeps the array); `shouldReopenFormAfterReplyError` (invalid answer → re-open; not-found/answered/404 → no). `bun test src/`: 804 pass, 1 fail (pre-existing C1.4). `tsc --noEmit`: 47, unchanged.
 - **Live check (OpenCode 2.6.4):** the agent asked one multiselect question (Red, Green, Blue); the modal footer read "Press one or more of 1–3 (e.g. 1,3) or type a custom answer · Enter to submit form · Esc to cancel"; answering `1,3` was accepted, and the agent replied `PICKED=Red,Blue`. The re-open path is covered by unit tests only (with the type fix, the server no longer rejects the answer).
+
+### 2026-12-18--22-32 — Stage 15.15 — Orchestra worker rows from oconona `metadata.orchestra.workers`; Σ$ descendant walk
+
+**Implemented by:** Claude Code (Claude Haiku 5.5) — 2026-12-18--22-32
+**Commit(s):** `6140a3e` (code), this entry (docs)
+
+- **Report:** during an oconona orchestra run the badge showed the orchestrator only. The worker rows did not stay on screen.
+- **Cause:** a v2 `subagent` call ends at once, so the event-driven row ended at once too (`withSubagentEnd`). Seen on OpenCode 2.4.3 and 2.6.4. Not specific to a provider or an oconona profile.
+- **Fix, row source:** the badge now draws from `metadata.orchestra.workers` on the harness session (written by oconona v8.10.0). One row per running worker, plus a "main" row for the orchestrator. `notifySubagentStarted/Ended` are kept but inert on this path. Plain (non-orchestra) rows from Stage 15.12 are unchanged.
+- **Row format:** `◯ planner          amazon-bedrock-eu/Sonnet 5.5 · Reading oc-db.py script · ctx 88K/1M (9%) · 9m 49s · 206.0k tok`
+  - Role padded to 16 characters.
+  - Model: `provider/short name`. The short name is the bare model ID with the vendor prefix, `anthropic.` segment and `-v1:0` / `:0` suffix removed (`bareModelID`), then `prettyModelName`. Current 5.x IDs have additive map entries.
+  - Activity: the oconona `activity`, else the worker's description, else "Working…". Shell activity is cut by `shellActivityText`: `cd` and env prefixes are stripped, the first line is kept, and the text is cut at 40 characters on a word boundary.
+  - `ctx` is shown whenever the context limit is known, so a fresh worker reads `ctx 0/1M (0%)`. The limit comes from `getContextWindow`.
+  - Elapsed: `formatElapsedHuman` ("45s", "9m 49s", "1h 05m"). Tokens: `formatTokensCompact` ("206.0k"). No cost on the rows.
+- **Cap and cadence:** 5 rows, then "+N more". The watcher polls every 2 s while a run badge is shown, and every 5 s when idle. The timer reschedules itself, and `dispose` clears it.
+- **Σ$ (REFACTOR, not a bug fix):** the running cost is the session's own cost plus the cost of every descendant. `RunningCostWalk` (`src/backend/v2-cost.ts`) lists the direct children of each session by `parentID`, down to depth 6, with a cycle guard, keep-last on failure, and listings reused for 3 s. A worker in another directory and a grandchild both count. The one-level roll-up that this replaces already matched the server in a live check, so the totals are unchanged. The walk adds the grandchildren and the cross-directory children that the roll-up did not reach.
+- **Tests:** `bun test src/`: 830 pass, 1 fail (pre-existing C1.4). `tsc --noEmit`: 47, unchanged, none in touched files. New or changed tests cover the parser, the watcher rows (fed from state, no `notifySubagentStarted` calls), the row text, the formatters, `prettyModelName`, and the walk (a grandchild and a child in another directory, the depth bound, a cycle, failures, and the TTL).
+- **Live checks (OpenCode 2.6.4, anthropic profile):** a `/brain` run with three parallel researchers in a scratch directory. The rows showed the main row and each running worker with a short model name, its live shell activity, and `ctx 0/1M (0%)` for a fresh worker. Σ$ matched the server's parent plus children cost at two timestamps. The rows cleared when the run ended. A parity check on another live session with 18 descendants matched the server's `parentID` tree exactly.
+- **Known limits:** a worker that starts and ends inside one 3 s publisher tick never gets a row. Its cost still counts in Σ$. Desktop was not observed. The rows carry no cost.
