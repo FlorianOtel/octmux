@@ -2,8 +2,8 @@
 title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
-updated_by: Claude Code (Claude Haiku 5.5, orchestrated by Claude Opus 5.5)
-updated_at: 2026-12-18--16-14
+updated_by: Claude Code (Claude Opus 5.5)
+updated_at: 2026-12-18--17-46
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -862,3 +862,18 @@ both sides; octmux has no open work on it. The octmux changes:
 - **Tests:** `bun test src/`: 726 pass, 1 fail. The failure is the `C1.4 commit-on-end byte-equal invariant` (ENOENT on `/var/tmp/render-this-as-markdown.md`), which fails on the unchanged tree too.
 - **Build:** `BUN=/opt/homebrew/bin/bun bash scripts/build.sh`. `dist/octmux` is Mach-O arm64 and is copied to `~/.local/bin/octmux` (previous binary kept at `/tmp/oc264/octmux.bak-pre-fix`). `octmux --version` reports `72b5c55`.
 - **Live check (OpenCode 2.6.4, `server.url` from `~/.config/octmux/octmux.json`, a new directory):** the startup pane shows `eu.anthropic.claude-opus-5-5`. The prompt `Reply with exactly: OCTMUX-OK` returns `OCTMUX-OK` in about 4 s. The session is bound to `amazon-bedrock-eu` / `eu.anthropic.claude-opus-5-5`, outcome `succeeded`, and the assistant message has the same model with `finish: stop`. Before this fix the same flow sent no model and was blocked as `provider.no-route`.
+
+### 2026-12-18--17-46 — Stage 15.9 — Cold-directory readiness gate, session create with the default model, send the checked model (OpenCode 2.6.4)
+
+**Implemented by:** Claude Code (Claude Opus 5.5) — 2026-12-18--17-46
+**Commit(s):** `ec617e0`, `fa599de`
+
+- **Report:** a new octmux session in a notebook directory the server had not seen printed "active model opencode/deepseek-v4.1-flash-free not available — falling back to default", then failed with `Model unavailable: opencode/deepseek-v4.1-flash-free`. Stage 15.8 did not cover it.
+- **Server behaviour (observed live, black-box):** for about 1–2 s after the first request for a new directory, OpenCode 2.6.4 answers before that directory's config is loaded. `model.default` returns null, then an arbitrary model (seen: a disabled `amazon-bedrock/us.openai.gpt-6.3-astra`), then null; `model.list` returns an empty or unfiltered list (built-in `opencode` free models, a local Ollama model `granite-vision-5.0:4b-q4km`). A session created then without a model is bound to `opencode/deepseek-v4.1-flash-free`. Afterwards the answers are the configured ones.
+- **octmux bugs:** (1) `session.create` sent no model, so the session was bound to the free model. (2) Both send paths (prompt and command) set the fallback default as the active model but still sent the stale, unavailable model from the closure. (3) The startup and session-switch seeds adopted the session's bound model without checking it.
+- **`src/backend/v2.ts`:** `locationReady(directory)` polls `model.list` + `model.default` until 3 consecutive identical reads (non-empty list, default in the list), at most 32 × 250 ms, once per directory (cached promise). An error status or unexpected shape ends it at once. Used by `defaultModelRef` (new private helper, also behind `getDefaultModelConfig`) and `listProviders`. The gate is on when the backend builds its own client and off when a client is injected (unit tests); a 5th constructor argument forces it. `session.create` now sends `model` = the server default (when one is found).
+- **`src/utils/formatters.ts`:** `pickSendModel(activeModel, backend)` → `{ model, unavailable }`: an unavailable active model is replaced by the server default; no active model → the default.
+- **`src/app.tsx`:** prompt and command sends use `pickSendModel` and send the model it returns; the startup and `switchSession` seeds use it on the session's bound model.
+- **Tests:** create sends the default model (and retries a null default first); `pickSendModel` (4 cases); readiness gate (waits past unloaded answers; once per directory; error ends it; off for injected clients). `bun test src/`: 736 pass, 1 fail (pre-existing C1.4, missing `/var/tmp/render-this-as-markdown.md`). `tsc --noEmit`: 47 errors, same as before.
+- **Live check (2026-12-18, OpenCode 2.6.4, Bedrock-only policy):** fresh directory, session created by API and bound to `opencode/deepseek-v4.1-flash-free`, then `octmux --single --resume <id>` → status line `eu.anthropic.claude-opus-5-5 (1M context)`, reply `COLD-OK`. Fresh directory, `octmux --single` → `eu.anthropic.claude-opus-5-5 (1M context)`, reply `NEW-OK`. Before the gate, the cold resume showed `granite-vision-5.0:4b-q4km`.
+- **Upstream:** the server cold-start behaviour is an OpenCode 2.6.4 issue (worth reporting); octmux now works around it.
