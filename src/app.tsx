@@ -4,7 +4,7 @@ import type { Backend, CommandInfo } from "./backend/types.ts";
 import { LineEditor } from "./editor.ts";
 import { OrchestraWatcher, type OrchestraBadge } from "./orchestra-watch.ts";
 import { RagnartWatcher, type RagnartBadge } from "./ragnart-watch.ts";
-import { addPlainRow, removePlainRow, touchPlainRow, type PlainSubagentRow } from "./subagent-rows.ts";
+import { removePlainRow, touchPlainRow, upsertPlainRow, type PlainSubagentRow } from "./subagent-rows.ts";
 import type { TmuxNotifier } from "./tmux-notify.ts";
 import type { ReplEvent } from "./events.ts";
 import { mintUserMessageID } from "./message-id.ts";
@@ -223,8 +223,12 @@ export function App(props: AppProps) {
   const [runningCost, setRunningCost] = useState<number>(0);
   const [orchestraBadge, setOrchestraBadge] = useState<OrchestraBadge>(null);
   const [ragnartBadge, setRagnartBadge] = useState<RagnartBadge>(null);
-  // Plain subagent rows (Stage 15.11): running children, shown without an orchestra badge. Fed by the same events.
+  // Plain subagent rows (Stage 15.11): running children, shown without an orchestra badge. Fed by the job frames
+  // (Stage 15.12). Cleared on a session switch, not at turn end: a background child outlives the parent's turn.
   const [plainSubagents, setPlainSubagents] = useState<PlainSubagentRow[]>([]);
+  // The directory the session moved to (Stage 15.12, `session.moved`). The status line's project label follows it.
+  // Undefined: the label is the configured server directory's name.
+  const [movedDirectory, setMovedDirectory] = useState<string | undefined>(undefined);
   const [spinnerFrame, setSpinnerFrame] = useState(0);
   const [gateStates, setGateStates] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(TOGGLES_CONFIG.bindings.map(b => [b.gate, props.singleMode ? false : b.default]))
@@ -275,8 +279,9 @@ export function App(props: AppProps) {
     });
   }, [renderer]);
 
-  // Project name: basename of the configured server directory (the directory the OC session runs in).
-  const projectName = deriveProjectName(props.serverDirectory);
+  // Project name: basename of the directory the session runs in. That is the configured server directory, or the
+  // directory the session last moved to (Stage 15.12).
+  const projectName = deriveProjectName(movedDirectory ?? props.serverDirectory);
 
   const { rows, columns } = useTerminalSize();
   // A.3: measure the actual non-ActiveBlock dynamic region (chrome + any mounted modal).
@@ -827,19 +832,18 @@ export function App(props: AppProps) {
           // The abandon hint is shown only while an orchestra run is active (brain or duo badge present).
           renderer.commitError(ev.message + abandonHint(watcherRef.current?.getBadge() ?? null));
           setIsGenerating(false);
-          // Clear any orphaned subagent rows that may have been left open if the
+          // Clear any orphaned orchestra subagent rows that may have been left open if the
           // brain session errored mid-pipeline (e.g. provider timeout during Phase 2).
           // notifyAllSubagentsEnded is a safe no-op when badge.subagents is empty.
+          // Plain rows are not cleared: a background child can outlive this error (Stage 15.12).
           watcherRef.current?.notifyAllSubagentsEnded();
-          setPlainSubagents([]);
         }
         else if (ev.kind === "parent-turn-end") {
-          // Parent harness turn ended (idle / operator abort / server error). Any subagent
-          // rows still present are orphans — the parent cannot be turn-ended while a child
-          // Task is running. Sweep them. Do NOT call renderer.commitError: a routine operator
+          // Parent harness turn ended (idle / operator abort / server error). Orchestra subagent rows
+          // are swept. Plain rows are kept: a background child outlives the parent's turn (Stage 15.12),
+          // and its job frame removes its row. Do NOT call renderer.commitError: a routine operator
           // interrupt (reason "aborted") is not a server error and must not show error copy.
           watcherRef.current?.notifyAllSubagentsEnded();
-          setPlainSubagents([]);
           setIsGenerating(false);
         }
         else if (ev.kind === "generating") {
@@ -960,28 +964,36 @@ export function App(props: AppProps) {
             renderer.commitSystemMessage("▶ Question rejected externally");
           }
         }
+        // Orchestra badge rows follow the tool call's events (`subagent-detected`, `subagent-ended`). A plain row does not:
+        // `subagent-ended` comes with the call's result, which is at once for a background child (Stage 15.12).
         else if (ev.kind === "subagent-detected") {
           watcherRef.current?.notifySubagentStarted(ev.sessionID, ev.agent, ev.model, ev.description);
-          const row: PlainSubagentRow = {
-            sessionID: ev.sessionID,
-            agent: ev.agent,
-            model: ev.model,
-            lastActivityAt: Date.now(),
-            ...(ev.description !== undefined ? { description: ev.description } : {}),
-          };
-          setPlainSubagents(rows => addPlainRow(rows, row));
         }
         else if (ev.kind === "subagent-ended") {
           watcherRef.current?.notifySubagentEnded(ev.sessionID);
-          setPlainSubagents(rows => removePlainRow(rows, ev.sessionID));
         }
         else if (ev.kind === "subagent-activity") {
           watcherRef.current?.notifySubagentActivity(ev.sessionID, ev.ts);
           setPlainSubagents(rows => touchPlainRow(rows, ev.sessionID, ev.ts));
         }
+        else if (ev.kind === "plain-subagent-started") {
+          const row: PlainSubagentRow = {
+            sessionID: ev.sessionID,
+            agent: ev.agent,
+            model: "",
+            lastActivityAt: Date.now(),
+            ...(ev.description !== undefined ? { description: ev.description } : {}),
+          };
+          setPlainSubagents(rows => upsertPlainRow(rows, row));
+        }
+        else if (ev.kind === "plain-subagent-finished") {
+          setPlainSubagents(rows => removePlainRow(rows, ev.sessionID));
+        }
         else if (ev.kind === "system-message") {
           // A subagent's result or a location switch (Stage 15.11): one transcript line.
           renderer.commitSystemMessage(ev.text);
+          // A location switch moves the status line's project label (Stage 15.12).
+          if (ev.moved) setMovedDirectory(ev.moved.directory);
           // A background result waking an idle session: tell the operator if this window is not focused.
           if (ev.subagent && !isGeneratingRef.current) props.tmuxNotifier?.notifySubagent(ev.subagent.agent, ev.subagent.state);
         }
@@ -1122,7 +1134,7 @@ export function App(props: AppProps) {
       if (shouldEndCompacting(missedOps, active)) setIsCompacting(false);
       const action = decideResync(isGeneratingRef.current, active);
       if (action === "end-turn") {
-        // The idle path the reconciler also uses. Subagent rows are swept first, as for parent-turn-end.
+        // The idle path the reconciler also uses. Background subagent rows are kept: a child outlives the parent's turn.
         applyReplEvents([{ kind: "parent-turn-end", reason: "idle" }, ...props.backend.events.synthesizeSessionIdleEvents()]);
       } else if (action === "start-turn") {
         setIsGenerating(true);
@@ -1389,6 +1401,9 @@ export function App(props: AppProps) {
     setTokenUsage(null);
     setRunningCost(0);
     setRevertState(null); // Stage 15.6: the new session's own revert (if any) is read by the startup effect.
+    // Stage 15.12: the rows and the project label belong to the session that was on screen.
+    setPlainSubagents([]);
+    setMovedDirectory(undefined);
     setSessionID(newID);
     try {
       const sess = await props.backend.session.get(newID);

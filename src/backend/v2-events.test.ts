@@ -1325,7 +1325,9 @@ describe("v2 translator: a subagent's synthetic result and a location switch (St
   test("session.moved gives one system line with the new directory", () => {
     const t = new Feed().durable("session.moved", { location: { directory: "/srv/other" }, projectID: "prj_1" }, 0);
     const events = run(new V2EventTranslator(), t.frames);
-    expect(events).toEqual([{ kind: "system-message", text: "▷ location switched to /srv/other" }]);
+    expect(events).toEqual([
+      { kind: "system-message", text: "▷ location switched to /srv/other", moved: { directory: "/srv/other" } },
+    ]);
   });
 
   test("session.moved without a directory gives nothing", () => {
@@ -1336,5 +1338,112 @@ describe("v2 translator: a subagent's synthetic result and a location switch (St
     const t = new V2EventTranslator();
     expect(run(t, new Feed().live("session.instructions.updated", { text: "x" }).frames)).toEqual([]);
     expect(run(t, new Feed().live("session.shell.started", { id: "sh_1" }).frames)).toEqual([]);
+  });
+});
+
+// ─── Background subagents (Stage 15.12) ───
+
+/** A background child's id, generic. */
+const BG_CHILD = "ses_child";
+/** The text of a background result, as its inbox item carries it (Stage 15.12). */
+const BG_RESULT_TEXT = "<background-result kind=\"subagent\" sessionID=\"ses_child\" state=\"completed\" description=\"Reply CAP-OK\">\nCAP-OK\n</background-result>";
+
+/** A `experimental.job.updated` frame for a subagent job of `sessionID` (the parent). */
+function jobFrame(status: string, sessionID: string = SID, kind: string = "subagent"): Record<string, unknown> {
+  return {
+    id: "evt_job",
+    created: 1,
+    type: "experimental.job.updated",
+    data: {
+      info: {
+        kind,
+        id: BG_CHILD,
+        sessionID,
+        status,
+        childSessionID: BG_CHILD,
+        agent: "General",
+        description: "Reply CAP-OK",
+        title: "Reply CAP-OK",
+        time: status === "running" ? { started: 1 } : { started: 1, completed: 2 },
+      },
+    },
+  };
+}
+
+describe("v2 translator: background subagents (Stage 15.12)", () => {
+  test("a running subagent job gives plain-subagent-started, and a terminal status gives plain-subagent-finished", () => {
+    const t = new V2EventTranslator();
+    expect(run(t, [jobFrame("running")])).toEqual([
+      { kind: "plain-subagent-started", sessionID: BG_CHILD, agent: "General", description: "Reply CAP-OK" },
+    ]);
+    for (const status of ["completed", "failed", "cancelled", "interrupted", "unknown-state"]) {
+      expect(run(new V2EventTranslator(), [jobFrame("running"), jobFrame(status)])).toEqual([
+        { kind: "plain-subagent-started", sessionID: BG_CHILD, agent: "General", description: "Reply CAP-OK" },
+        { kind: "plain-subagent-finished", sessionID: BG_CHILD },
+      ]);
+    }
+  });
+
+  test("a job of another kind, or of another session, gives nothing", () => {
+    const t = new V2EventTranslator();
+    expect(run(t, [jobFrame("running", SID, "shell")])).toEqual([]);
+    expect(run(t, [jobFrame("running", "ses_other")])).toEqual([]);
+  });
+
+  test("the parent tool call ending does not finish the row: the child runs on after its tool.success", () => {
+    // Capture 2026-12-18 (OpenCode 2.6.4): the parent's `subagent` call succeeds at once, the job is still running.
+    const DESC = "Reply CAP-OK";
+    const frames = [
+      new Feed(SID).live("session.tool.input.started", { assistantMessageID: MSG, id: CALL, name: "subagent" }).frames,
+      new Feed(SID).live("session.tool.called", {
+        assistantMessageID: MSG,
+        id: CALL,
+        input: { agent: "general", description: DESC, prompt: "Reply CAP-OK" },
+        executed: false,
+      }).frames,
+      new Feed(BG_CHILD).live("session.created", { parentID: SID, title: DESC, agent: "general" }).frames,
+      new Feed(SID).live("session.tool.progress", { assistantMessageID: MSG, id: CALL, metadata: { sessionID: BG_CHILD } }).frames,
+      [jobFrame("running")],
+      new Feed(SID).live("session.tool.success", { assistantMessageID: MSG, id: CALL, metadata: { sessionID: BG_CHILD }, content: [] }).frames,
+    ].flat();
+    const t = new V2EventTranslator();
+    const events = run(t, frames);
+    expect(events.filter((e) => e.kind === "plain-subagent-started")).toHaveLength(1);
+    expect(events.filter((e) => e.kind === "plain-subagent-finished")).toHaveLength(0);
+    // The orchestra path is unchanged: the call's end still reports the child as ended.
+    expect(events.filter((e) => e.kind === "subagent-ended")).toHaveLength(1);
+    // The job's terminal status ends the row.
+    expect(run(t, [jobFrame("completed")])).toEqual([{ kind: "plain-subagent-finished", sessionID: BG_CHILD }]);
+  });
+
+  test("a background result's inbox item gives one system line, and its delivered arrival gives none", () => {
+    const t = new V2EventTranslator();
+    const item = {
+      type: "synthetic",
+      payload: {
+        text: BG_RESULT_TEXT,
+        description: "Reply CAP-OK",
+        metadata: { source: "subagent", childID: BG_CHILD, agent: "General", state: "completed" },
+      },
+    };
+    const enqueued = new Feed().live("session.inbox.enqueued", { inboxID: "msg_inbox_1", item });
+    const delivered = new Feed().live("session.inbox.delivered", { inboxID: "msg_inbox_1", item });
+    expect(run(t, enqueued.frames)).toEqual([
+      {
+        kind: "system-message",
+        text: "▷ subagent General completed — Reply CAP-OK: CAP-OK",
+        subagent: { agent: "General", state: "completed" },
+      },
+    ]);
+    expect(run(t, delivered.frames)).toEqual([]);
+    expect(t.isRendered("msg_inbox_1")).toBe(true);
+  });
+
+  test("a synthetic inbox item from another source gives nothing", () => {
+    const events = run(new V2EventTranslator(), new Feed().live("session.inbox.enqueued", {
+      inboxID: "msg_inbox_2",
+      item: { type: "synthetic", payload: { text: "injected", metadata: { source: "shell" } } },
+    }).frames);
+    expect(events).toEqual([]);
   });
 });

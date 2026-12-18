@@ -1259,3 +1259,19 @@ describe("subagent synthetic results and location switches (Stage 15.11)", () =>
     expect(translateMissedHistoryV2(messages, () => true)).toEqual({ ops: [], renderedIDs: [] });
   });
 });
+
+describe("background subagent result on resync (Stage 15.12)", () => {
+  test("a background result's synthetic message gives the same line the live path shows", () => {
+    const text = "<background-result kind=\"subagent\" sessionID=\"ses_child\" state=\"completed\" description=\"Reply CAP-OK\">\nCAP-OK\n</background-result>";
+    const ops = translateHistoryV2([
+      {
+        id: "msg_inbox_1",
+        type: "synthetic",
+        time: { created: T },
+        text,
+        metadata: { source: "subagent", agent: "General", state: "completed" },
+      } as unknown as SessionMessageInfo,
+    ]);
+    expect(ops).toEqual([{ op: "system-message", text: "▷ subagent General completed — Reply CAP-OK: CAP-OK" }]);
+  });
+});

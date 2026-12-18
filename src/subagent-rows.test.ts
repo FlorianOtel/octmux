@@ -2,7 +2,7 @@
  * Tests for the plain subagent row helpers (src/subagent-rows.ts), Stage 15.11.
  */
 import { describe, expect, test } from "bun:test";
-import { addPlainRow, removePlainRow, touchPlainRow, type PlainSubagentRow } from "./subagent-rows.ts";
+import { addPlainRow, removePlainRow, touchPlainRow, upsertPlainRow, type PlainSubagentRow } from "./subagent-rows.ts";
 
 const row = (sessionID: string, ts = 1): PlainSubagentRow => ({ sessionID, agent: "general", model: "p/m", lastActivityAt: ts });
 
@@ -26,5 +26,15 @@ describe("plain subagent rows (Stage 15.11)", () => {
     expect(next.map((r) => r.lastActivityAt)).toEqual([1, 50]);
     expect(rows[1].lastActivityAt).toBe(1);
     expect(touchPlainRow(rows, "zzz", 50)).toBe(rows);
+  });
+});
+
+describe("upsert of a background subagent's row (Stage 15.12)", () => {
+  test("upsertPlainRow adds a new child, and refreshes the agent and description of a listed one", () => {
+    const rows = upsertPlainRow([], { ...row("a", 5), agent: "General" });
+    expect(rows).toHaveLength(1);
+    const refreshed = upsertPlainRow(rows, { ...row("a", 9), agent: "General", description: "Reply CAP-OK" });
+    expect(refreshed[0]).toEqual({ ...row("a", 5), agent: "General", description: "Reply CAP-OK" });
+    expect(upsertPlainRow(refreshed, { ...row("a", 9), agent: "General", description: "Reply CAP-OK" })).toBe(refreshed);
   });
 });

@@ -33,6 +33,51 @@ export function firstContentLine(text: string): string {
   return line.length > FIRST_LINE_MAX ? line.slice(0, FIRST_LINE_MAX) + "…" : line;
 }
 
+/** A `<background-result …>` wrapper, parsed (Stage 15.12). `body` is the text between the wrapper's tags. */
+export type BackgroundResult = { description?: string; state?: string; body: string };
+
+/**
+ * Reads the `<background-result kind="subagent" sessionID="…" state="…" description="…">` wrapper that a background
+ * subagent's result carries in its inbox item (Stage 15.12). Returns `undefined` when the text has no such wrapper.
+ * Attribute values are read as written, up to the closing quote.
+ *
+ * @param text The inbox item's `payload.text`, or a synthetic message's text.
+ */
+export function parseBackgroundResult(text: string): BackgroundResult | undefined {
+  const open = /<background-result\b([^>]*)>/.exec(text);
+  if (open === null) return undefined;
+  const rest = text.slice(open.index + open[0].length);
+  const close = rest.indexOf("</background-result>");
+  return {
+    description: attributeValue(open[1], "description"),
+    state: attributeValue(open[1], "state"),
+    body: close === -1 ? rest : rest.slice(0, close),
+  };
+}
+
+/** The value of one `name="…"` attribute in a tag's attribute text, or `undefined` when it is absent. */
+function attributeValue(attributes: string, name: string): string | undefined {
+  const match = new RegExp(`\\b${name}="([^"]*)"`).exec(attributes);
+  return match === null ? undefined : match[1];
+}
+
+/**
+ * The line of a background result (Stage 15.12): `▷ subagent <agent> <state> — <description>: <first line>`. The
+ * state is read from the metadata first, then from the wrapper. Parts that are absent are left out, and the whole
+ * line is cut at `FIRST_LINE_MAX` characters plus an ellipsis.
+ */
+function backgroundResultLine(metadata: Record<string, unknown> | undefined, background: BackgroundResult): string {
+  const state = stringField(metadata, "state") ?? stringField(metadata, "status") ?? background.state;
+  const head = ["▷ subagent", stringField(metadata, "agent"), state]
+    .filter((part): part is string => part !== undefined && part !== "")
+    .join(" ");
+  const description = background.description ?? "";
+  const first = firstContentLine(background.body);
+  let line = description === "" ? head : `${head} — ${description}`;
+  if (first !== "") line += `: ${first}`;
+  return line.length > FIRST_LINE_MAX ? line.slice(0, FIRST_LINE_MAX) + "…" : line;
+}
+
 /**
  * One transcript line for a subagent's synthetic message: `▷ subagent <agent> <child id> <state>: <first line>`.
  * Parts the metadata does not carry are left out. `metadata.state` is read first, then `metadata.status`.
@@ -41,6 +86,8 @@ export function firstContentLine(text: string): string {
  * @param text     The message's text.
  */
 export function subagentMessageLine(metadata: Record<string, unknown> | undefined, text: string): string {
+  const background = parseBackgroundResult(text);
+  if (background !== undefined) return backgroundResultLine(metadata, background);
   const agent = stringField(metadata, "agent");
   const childID = stringField(metadata, "sessionID");
   const state = stringField(metadata, "state") ?? stringField(metadata, "status");

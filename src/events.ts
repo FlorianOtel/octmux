@@ -53,7 +53,12 @@ export type ReplEvent =
   | { kind: "foreign-user-turn"; messageID: string; text: string }
   | { kind: "model-switched"; sessionID: string; providerID: string; modelID: string }
   // A transcript line with no block: a subagent's synthetic result, or a location switch (Stage 15.11, src/subagent-message.ts).
-  | { kind: "system-message"; text: string; subagent?: { agent?: string; state?: string } }
+  // `moved` is set on a location switch: the directory the session moved to (Stage 15.12, the status line's project label).
+  | { kind: "system-message"; text: string; subagent?: { agent?: string; state?: string }; moved?: { directory: string } }
+  // A background subagent is running (its `experimental.job.updated` frame, Stage 15.12). Its plain row is added or refreshed.
+  | { kind: "plain-subagent-started"; sessionID: string; agent: string; description?: string }
+  // A background subagent reached a terminal status. Its plain row is removed (Stage 15.12).
+  | { kind: "plain-subagent-finished"; sessionID: string }
   // ─── Kinds emitted by the v2 translator (`src/backend/v2-events.ts`); `app.tsx` handles them.
   // app.tsx also builds `form-asked`
   // itself in its missed-form discovery pass. Plan reference: PLAN-C2C3.md §B.1.

@@ -20,6 +20,20 @@ export function addPlainRow(rows: PlainSubagentRow[], row: PlainSubagentRow): Pl
   return [...rows, row];
 }
 
+/**
+ * Adds a row for a running child, or refreshes the agent and description of the row already listed (Stage 15.12). The
+ * job frame repeats while the child runs, so a repeat keeps the row's place and activity time. Returns the same array
+ * when the listed row already has these values.
+ */
+export function upsertPlainRow(rows: PlainSubagentRow[], row: PlainSubagentRow): PlainSubagentRow[] {
+  const existing = rows.find((r) => r.sessionID === row.sessionID);
+  if (existing === undefined) return [...rows, row];
+  if (existing.agent === row.agent && existing.description === row.description) return rows;
+  return rows.map((r) =>
+    r.sessionID === row.sessionID ? { ...r, agent: row.agent, description: row.description } : r,
+  );
+}
+
 /** Removes the row of an ended child. Returns the same array when no row matches. */
 export function removePlainRow(rows: PlainSubagentRow[], sessionID: string): PlainSubagentRow[] {
   if (!rows.some((r) => r.sessionID === sessionID)) return rows;

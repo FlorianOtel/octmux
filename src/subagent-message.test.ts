@@ -2,7 +2,7 @@
  * Tests for the subagent result and location-switch lines (src/subagent-message.ts), Stage 15.11.
  */
 import { describe, expect, test } from "bun:test";
-import { firstContentLine, isSubagentSynthetic, locationSwitchedLine, subagentMessageLine } from "./subagent-message.ts";
+import { firstContentLine, isSubagentSynthetic, locationSwitchedLine, parseBackgroundResult, subagentMessageLine } from "./subagent-message.ts";
 
 describe("subagent result line (Stage 15.11)", () => {
   test("isSubagentSynthetic reads metadata.source only", () => {
@@ -37,5 +37,41 @@ describe("location switch line (Stage 15.11)", () => {
     expect(locationSwitchedLine("/a")).toBe("▷ location switched to /a");
     expect(locationSwitchedLine("/b", "/a")).toBe("▷ location switched: /a → /b");
     expect(locationSwitchedLine(undefined)).toBe("▷ location switched to (unknown)");
+  });
+});
+
+describe("background result line (Stage 15.12)", () => {
+  const META = { source: "subagent", agent: "General", state: "completed" };
+  const wrap = (body: string, attrs = "kind=\"subagent\" sessionID=\"ses_child\" state=\"completed\" description=\"Reply CAP-OK\"") =>
+    `<background-result ${attrs}>\n${body}\n</background-result>`;
+
+  test("parseBackgroundResult reads the description, the state and the body between the tags", () => {
+    expect(parseBackgroundResult(wrap("CAP-OK"))).toEqual({
+      description: "Reply CAP-OK",
+      state: "completed",
+      body: "\nCAP-OK\n",
+    });
+    expect(parseBackgroundResult("plain text")).toBeUndefined();
+  });
+
+  test("the line names the agent, the state, the description and the first content line", () => {
+    expect(subagentMessageLine(META, wrap("\n  CAP-OK\nsecond line"))).toBe("▷ subagent General completed — Reply CAP-OK: CAP-OK");
+  });
+
+  test("the description and the first line are left out when empty or absent", () => {
+    expect(subagentMessageLine(META, wrap("", "state=\"completed\""))).toBe("▷ subagent General completed");
+    expect(subagentMessageLine(META, wrap("done", "state=\"completed\""))).toBe("▷ subagent General completed: done");
+  });
+
+  test("the state falls back to the wrapper when the metadata has none", () => {
+    expect(subagentMessageLine({ source: "subagent", agent: "General" }, wrap("ok"))).toBe(
+      "▷ subagent General completed — Reply CAP-OK: ok",
+    );
+  });
+
+  test("a long line is cut at 120 characters, with an ellipsis", () => {
+    const line = subagentMessageLine(META, wrap("x".repeat(200), "state=\"completed\" description=\"Reply\""));
+    expect(line.endsWith("…")).toBe(true);
+    expect(line.length).toBe(121);
   });
 });

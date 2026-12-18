@@ -84,6 +84,11 @@ function joinTextContent(content: unknown): string {
  * `server.connected` and `*.updated`).
  */
 function attributedSessionID(type: string, data: Json): string | undefined {
+  // A background job's frame names its session in `data.info.sessionID`, the parent that dispatched it (Stage 15.12).
+  if (type === "experimental.job.updated") {
+    const info = isRecord(data.info) ? data.info : {};
+    return asString(info.sessionID);
+  }
   // Capture §2c: a shell's session is in `data.info.metadata.sessionID`.
   if (type === "shell.created") {
     const info = isRecord(data.info) ? data.info : {};
@@ -627,6 +632,13 @@ export class V2EventTranslator {
       case "session.inbox.delivered":
         return this.userInboxItem(data);
 
+      // ─── Background subagents (Stage 15.12). The plain rows are driven by the job, not by the tool call. ───
+
+      // A background job's status. Only `kind` "subagent" counts. The tool call ends at once while its child runs on, so
+      // the row must not follow `session.tool.success` (see `subagentJob`).
+      case "experimental.job.updated":
+        return this.subagentJob(data);
+
       // ─── Nothing visible in C2.4a ───
 
       // Step start: one per assistant message attempt (§4.3). The turn already shows `generating`.
@@ -1005,6 +1017,7 @@ export class V2EventTranslator {
   private userInboxItem(data: Json): ReplEvent | null {
     const inboxID = asString(data.inboxID);
     const item = isRecord(data.item) ? data.item : {};
+    if (inboxID !== undefined && item.type === "synthetic") return this.backgroundResultItem(inboxID, item);
     if (inboxID === undefined || item.type !== "user") return null;
 
     const payload = isRecord(item.payload) ? item.payload : {};
@@ -1086,7 +1099,60 @@ export class V2EventTranslator {
   private movedItem(data: Json): ReplEvent | null {
     const directory = isRecord(data.location) ? asString(data.location.directory) : undefined;
     if (directory === undefined) return null;
-    return { kind: "system-message", text: locationSwitchedLine(directory) };
+    return { kind: "system-message", text: locationSwitchedLine(directory), moved: { directory } };
+  }
+
+  /**
+   * A background subagent's job frame (`experimental.job.updated`, Stage 15.12). Only `info.kind` "subagent" counts. The
+   * child is `info.childSessionID` (`info.id` when absent). A status "running" gives `plain-subagent-started`, which adds
+   * or refreshes the row. Any other status (`completed`, `failed`, `cancelled`, `interrupted`, or one not known) gives
+   * `plain-subagent-finished`. The frame reaches here only for the REPL's own session (see `attributedSessionID`).
+   *
+   * The job is the source of the plain rows, not `session.tool.success`: the parent tool call ends at once while the
+   * child runs on (capture 2026-12-18, OpenCode 2.6.4). Orchestra badge rows keep their own path (`subagent-ended`).
+   *
+   * @param data The frame's data: `info` holds the job.
+   */
+  private subagentJob(data: Json): ReplEvent | null {
+    const info = isRecord(data.info) ? data.info : {};
+    if (info.kind !== "subagent") return null;
+    const childID = asString(info.childSessionID) ?? asString(info.id);
+    if (childID === undefined) return null;
+    if (info.status !== "running") return { kind: "plain-subagent-finished", sessionID: childID };
+    const description = asString(info.description);
+    return {
+      kind: "plain-subagent-started",
+      sessionID: childID,
+      agent: asString(info.agent) ?? "",
+      ...(description !== undefined ? { description } : {}),
+    };
+  }
+
+  /**
+   * A background subagent's result, delivered as a synthetic inbox item (`session.inbox.enqueued` or `.delivered`,
+   * Stage 15.12). Returns one system line when the item's metadata marks a subagent's result (`source` "subagent"), and
+   * `null` for any other synthetic item. The line is the one the resync path writes (`subagentMessageLine`).
+   *
+   * The inbox id is recorded as rendered. The `enqueued` and `delivered` arrivals of one item then give one line, and a
+   * later resync does not repeat it when the item's message id equals the inbox id. If the ids differ, a resync can show
+   * the line again: that is the limit of this dedupe.
+   *
+   * @param inboxID The inbox item id.
+   * @param item    The inbox item: `type` "synthetic", `payload.text`, `payload.metadata`.
+   */
+  private backgroundResultItem(inboxID: string, item: Json): ReplEvent | null {
+    const payload = isRecord(item.payload) ? item.payload : {};
+    const metadata = isRecord(payload.metadata) ? payload.metadata : undefined;
+    if (!isSubagentSynthetic(metadata)) return null;
+    if (this.renderedMessageIDs.has(inboxID)) return null;
+    this.renderedMessageIDs.add(inboxID);
+    const agent = asString(metadata?.agent);
+    const state = asString(metadata?.state) ?? asString(metadata?.status);
+    return {
+      kind: "system-message",
+      text: subagentMessageLine(metadata, asString(payload.text) ?? ""),
+      subagent: { agent, state },
+    };
   }
 
   // ─── Subagent children (C2.4b, capture §4.9) ───
