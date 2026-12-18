@@ -20,6 +20,7 @@
 
 import type { Role } from "../blocks.ts";
 import type { FormField, ReplEvent } from "../events.ts";
+import { isSubagentSynthetic, locationSwitchedLine, subagentMessageLine } from "../subagent-message.ts";
 
 // ─── Frame reading (tolerant) ───
 
@@ -657,6 +658,18 @@ export class V2EventTranslator {
       case "session.shell.ended":
         return null;
 
+      // ─── Subagent results and location switches (Stage 15.11, src/subagent-message.ts) ───
+
+      // A synthetic message. Only a subagent's result (`metadata.source` "subagent") shows, as one line. Other sources
+      // stay silent, as before. The live frame has no message id, so a later gap resync may show the line again (see
+      // the Stage 15.11 entry, "Known limits").
+      case "session.synthetic":
+        return this.syntheticItem(data);
+
+      // The session moved to another directory. Shown as a system line, like the `location-switched` history item.
+      case "session.moved":
+        return this.movedItem(data);
+
       // ─── Permission (C2.4b, capture §4.7) ───
 
       // A tool-raised ask, or an ask on this session. v1 `permission.asked` (src/events.ts). The v2 fields are
@@ -1042,6 +1055,32 @@ export class V2EventTranslator {
     const formID = asString(data.id);
     if (formID === undefined) return null;
     return { kind: "form-replied", formID, sessionID, answer };
+  }
+
+  // ─── Subagent results and location switches (Stage 15.11) ───
+
+  /**
+   * A `session.synthetic` frame of the REPL's session. Returns one system line when its metadata marks a subagent's
+   * result, and `null` for any other synthetic message.
+   *
+   * @param data The frame's data: `text` and `metadata`.
+   */
+  private syntheticItem(data: Json): ReplEvent | null {
+    const metadata = isRecord(data.metadata) ? data.metadata : undefined;
+    if (!isSubagentSynthetic(metadata)) return null;
+    return { kind: "system-message", text: subagentMessageLine(metadata, asString(data.text) ?? "") };
+  }
+
+  /**
+   * A `session.moved` frame of the REPL's session. Returns one system line with the new directory, or `null` when the
+   * frame names no directory.
+   *
+   * @param data The frame's data: `location.directory`.
+   */
+  private movedItem(data: Json): ReplEvent | null {
+    const directory = isRecord(data.location) ? asString(data.location.directory) : undefined;
+    if (directory === undefined) return null;
+    return { kind: "system-message", text: locationSwitchedLine(directory) };
   }
 
   // ─── Subagent children (C2.4b, capture §4.9) ───

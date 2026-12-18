@@ -4,6 +4,7 @@ import type { Backend, CommandInfo } from "./backend/types.ts";
 import { LineEditor } from "./editor.ts";
 import { OrchestraWatcher, type OrchestraBadge } from "./orchestra-watch.ts";
 import { RagnartWatcher, type RagnartBadge } from "./ragnart-watch.ts";
+import { addPlainRow, removePlainRow, touchPlainRow, type PlainSubagentRow } from "./subagent-rows.ts";
 import type { ReplEvent } from "./events.ts";
 import { mintUserMessageID } from "./message-id.ts";
 import { applyHistory, type HistoryOp } from "./replay.ts";
@@ -219,6 +220,8 @@ export function App(props: AppProps) {
   const [runningCost, setRunningCost] = useState<number>(0);
   const [orchestraBadge, setOrchestraBadge] = useState<OrchestraBadge>(null);
   const [ragnartBadge, setRagnartBadge] = useState<RagnartBadge>(null);
+  // Plain subagent rows (Stage 15.11): running children, shown without an orchestra badge. Fed by the same events.
+  const [plainSubagents, setPlainSubagents] = useState<PlainSubagentRow[]>([]);
   const [spinnerFrame, setSpinnerFrame] = useState(0);
   const [gateStates, setGateStates] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(TOGGLES_CONFIG.bindings.map(b => [b.gate, props.singleMode ? false : b.default]))
@@ -825,6 +828,7 @@ export function App(props: AppProps) {
           // brain session errored mid-pipeline (e.g. provider timeout during Phase 2).
           // notifyAllSubagentsEnded is a safe no-op when badge.subagents is empty.
           watcherRef.current?.notifyAllSubagentsEnded();
+          setPlainSubagents([]);
         }
         else if (ev.kind === "parent-turn-end") {
           // Parent harness turn ended (idle / operator abort / server error). Any subagent
@@ -832,6 +836,7 @@ export function App(props: AppProps) {
           // Task is running. Sweep them. Do NOT call renderer.commitError: a routine operator
           // interrupt (reason "aborted") is not a server error and must not show error copy.
           watcherRef.current?.notifyAllSubagentsEnded();
+          setPlainSubagents([]);
           setIsGenerating(false);
         }
         else if (ev.kind === "generating") {
@@ -954,12 +959,26 @@ export function App(props: AppProps) {
         }
         else if (ev.kind === "subagent-detected") {
           watcherRef.current?.notifySubagentStarted(ev.sessionID, ev.agent, ev.model, ev.description);
+          const row: PlainSubagentRow = {
+            sessionID: ev.sessionID,
+            agent: ev.agent,
+            model: ev.model,
+            lastActivityAt: Date.now(),
+            ...(ev.description !== undefined ? { description: ev.description } : {}),
+          };
+          setPlainSubagents(rows => addPlainRow(rows, row));
         }
         else if (ev.kind === "subagent-ended") {
           watcherRef.current?.notifySubagentEnded(ev.sessionID);
+          setPlainSubagents(rows => removePlainRow(rows, ev.sessionID));
         }
         else if (ev.kind === "subagent-activity") {
           watcherRef.current?.notifySubagentActivity(ev.sessionID, ev.ts);
+          setPlainSubagents(rows => touchPlainRow(rows, ev.sessionID, ev.ts));
+        }
+        else if (ev.kind === "system-message") {
+          // A subagent's result or a location switch (Stage 15.11): one transcript line.
+          renderer.commitSystemMessage(ev.text);
         }
         else if (ev.kind === "model-switched") {
           // A foreign client (e.g. P4OC mobile app) switched the model on a shared session.
@@ -2064,6 +2083,7 @@ export function App(props: AppProps) {
           isCompacting={isCompacting}
           runningCost={runningCost}
           orchestraBadge={orchestraBadge}
+          plainSubagents={plainSubagents}
           ragnartBadge={ragnartBadge}
           sseHealth={sseHealth}
           spinnerFrame={spinnerFrame}

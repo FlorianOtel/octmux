@@ -2,6 +2,7 @@ import { Text, Box } from "ink";
 import { formatTokens, contextLabel } from "../utils/formatters.ts";
 import type { OrchestraBadge } from "../orchestra-watch.ts";
 import type { RagnartBadge } from "../ragnart-watch.ts";
+import type { PlainSubagentRow } from "../subagent-rows.ts";
 
 const SPINNER_GLYPHS = ['◐', '◓', '◑', '◒'] as const;
 const ACTIVITY_FREEZE_MS = 120_000;
@@ -23,10 +24,36 @@ export type StatusLineProps = {
   isCompacting?: boolean;
   runningCost: number;
   orchestraBadge?: OrchestraBadge;
+  /** Plain subagent rows (Stage 15.11). Shown only when there is no orchestra badge. */
+  plainSubagents?: PlainSubagentRow[];
   ragnartBadge?: RagnartBadge;
   sseHealth?: "ok" | "reconnecting" | "silent";
   spinnerFrame: number;
 };
+
+/**
+ * One subagent row: spinner, agent, model, and the description cut to 30 characters. Shared by the orchestra rows and
+ * the plain rows, so both look the same.
+ */
+function subagentRow(
+  subagent: { sessionID: string; agent: string; model: string; description?: string; lastActivityAt?: number },
+  spinnerFrame: number,
+) {
+  const agentIsActive = isRecentlyActive(subagent.lastActivityAt);
+  const spinnerGlyph = SPINNER_GLYPHS[agentIsActive ? spinnerFrame % 4 : 0];
+  const descText = subagent.description
+    ? (subagent.description.length > 30 ? subagent.description.slice(0, 30) + "…" : subagent.description)
+    : "";
+
+  return (
+    <Text key={subagent.sessionID}>
+      <Text color={ACTIVE_GREEN}>{spinnerGlyph} </Text>
+      <Text color="#d3869b">{subagent.agent}</Text>
+      {subagent.model ? <Text dimColor> [{subagent.model}]</Text> : null}
+      {descText ? <Text color="#d3869b">{" " + descText}</Text> : null}
+    </Text>
+  );
+}
 
 /**
  * Orchestra-style status bar showing model, context bar, cost placeholder, project, and git branch.
@@ -40,6 +67,7 @@ export function StatusLine({
   isCompacting,
   runningCost,
   orchestraBadge,
+  plainSubagents = [],
   ragnartBadge,
   sseHealth,
   spinnerFrame,
@@ -125,26 +153,17 @@ return (
       })()}
 
       {/* Subagent rows (max 5, oldest first) */}
-      {orchestraBadge && orchestraBadge.subagents.slice(0, 5).map((subagent) => {
-        const agentIsActive = isRecentlyActive(subagent.lastActivityAt);
-        const spinnerGlyph = SPINNER_GLYPHS[agentIsActive ? spinnerFrame % 4 : 0];
-        const descText = subagent.description
-          ? (subagent.description.length > 30 ? subagent.description.slice(0, 30) + "…" : subagent.description)
-          : "";
-
-        return (
-          <Text key={subagent.sessionID}>
-            <Text color={ACTIVE_GREEN}>{spinnerGlyph} </Text>
-            <Text color="#d3869b">{subagent.agent}</Text>
-            {subagent.model ? <Text dimColor> [{subagent.model}]</Text> : null}
-            {descText ? <Text color="#d3869b">{" " + descText}</Text> : null}
-          </Text>
-        );
-      })}
+      {orchestraBadge && orchestraBadge.subagents.slice(0, 5).map((subagent) => subagentRow(subagent, spinnerFrame))}
 
       {/* Overflow row */}
       {orchestraBadge && orchestraBadge.subagents.length > 5 && (
         <Text color="#d3869b" dimColor>{`+${orchestraBadge.subagents.length - 5} more`}</Text>
+      )}
+
+      {/* Plain subagent rows (Stage 15.11): no orchestra badge, so the same rows without the mode row */}
+      {!orchestraBadge && plainSubagents.slice(0, 5).map((subagent) => subagentRow(subagent, spinnerFrame))}
+      {!orchestraBadge && plainSubagents.length > 5 && (
+        <Text color="#d3869b" dimColor>{`+${plainSubagents.length - 5} more`}</Text>
       )}
 
       {/* RAGNART rows: one plain row per renderer line, below the orchestra rows */}

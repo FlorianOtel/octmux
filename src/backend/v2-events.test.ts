@@ -24,7 +24,7 @@ const CALL = "call_x9y407un";
 /** A shell id, as in capture §4.5 (`sh_…`). */
 const SHELL = "sh_1352d145f001ub3SojHujD3yLh";
 /** A subagent child session id, as in capture §4.9 (`ses_…`). */
-const CHILD = "ses_ecad2e243ffeRU5SRXXCTakYE0";
+const CHILD = "ses_child_013ffeRU5SRXXCTakYE0";
 
 /**
  * Builds frames for one session. `session` is merged into each `data` (capture §2c), unless `data` already
@@ -1278,5 +1278,59 @@ describe("v2 translator: session.revert.* (Stage 15.6)", () => {
       { kind: "revert-changed", sessionID: SID, state: "cleared" },
       { kind: "revert-changed", sessionID: SID, state: "committed", messageID: "msg_u2" },
     ]);
+  });
+});
+
+// ─── Subagent results and location switches (Stage 15.11) ───
+
+describe("v2 translator: a subagent's synthetic result and a location switch (Stage 15.11)", () => {
+  test("a synthetic message with metadata.source 'subagent' gives one system line", () => {
+    const t = new V2EventTranslator();
+    const events = run(t, new Feed().live("session.synthetic", {
+      text: "<subagent sessionID=\"" + CHILD + "\" state=\"completed\">\npong\n</subagent>",
+      metadata: { source: "subagent", agent: "general", sessionID: CHILD, state: "completed" },
+    }).frames);
+    expect(events).toEqual([
+      { kind: "system-message", text: "▷ subagent general ses_child_01… completed: pong" },
+    ]);
+  });
+
+  test("a synthetic message from another source stays a no-op", () => {
+    const t = new V2EventTranslator();
+    const events = run(t, new Feed().live("session.synthetic", {
+      text: "injected",
+      metadata: { source: "shell", shellID: "sh_1" },
+    }).frames);
+    expect(events).toEqual([]);
+  });
+
+  test("a synthetic message without metadata stays a no-op", () => {
+    const t = new V2EventTranslator();
+    expect(run(t, new Feed().live("session.synthetic", { text: "injected" }).frames)).toEqual([]);
+  });
+
+  test("a subagent synthetic message of another session is not rendered", () => {
+    const t = new V2EventTranslator();
+    const events = run(t, new Feed("ses_other").live("session.synthetic", {
+      text: "done",
+      metadata: { source: "subagent", agent: "general", sessionID: CHILD, state: "completed" },
+    }).frames);
+    expect(events).toEqual([]);
+  });
+
+  test("session.moved gives one system line with the new directory", () => {
+    const t = new Feed().durable("session.moved", { location: { directory: "/srv/other" }, projectID: "prj_1" }, 0);
+    const events = run(new V2EventTranslator(), t.frames);
+    expect(events).toEqual([{ kind: "system-message", text: "▷ location switched to /srv/other" }]);
+  });
+
+  test("session.moved without a directory gives nothing", () => {
+    expect(run(new V2EventTranslator(), new Feed().live("session.moved", {}).frames)).toEqual([]);
+  });
+
+  test("other no-op frame types stay no-op", () => {
+    const t = new V2EventTranslator();
+    expect(run(t, new Feed().live("session.instructions.updated", { text: "x" }).frames)).toEqual([]);
+    expect(run(t, new Feed().live("session.shell.started", { id: "sh_1" }).frames)).toEqual([]);
   });
 });

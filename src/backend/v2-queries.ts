@@ -12,6 +12,7 @@
 
 import type { SessionMessageInfo } from "@opencode/client";
 import type { HistoryOp, LatestAssistantActivity, TokenUsageSummary, UserTurn } from "./types.ts";
+import { isSubagentSynthetic, locationSwitchedLine, subagentMessageLine } from "../subagent-message.ts";
 
 // ─── Stall watchdog helpers ───
 
@@ -162,7 +163,11 @@ function toolOutputText(content: ReadonlyArray<ToolContentLike> | undefined): st
  *   `succeeded` and `failed` give nothing. An idle item is never selected by
  *   `translateMissedHistoryV2` (`isCompleteRenderable` is false for it), so the marker appears only on a full replay,
  *   not on a resync. That is a documented limit.
- * - `shell`, `model-switched`, `agent-switched`, `location-switched`, `system`, `skill`, `synthetic`: nothing.
+ * - `synthetic` with `metadata.source` `"subagent"`: one `system-message`, the subagent's result line (Stage 15.11,
+ *   `subagentMessageLine`). Other synthetic messages give nothing.
+ * - `location-switched`: one `system-message` naming the directory it moved to, from the previous one when known
+ *   (Stage 15.11, `locationSwitchedLine`).
+ * - `shell`, `model-switched`, `agent-switched`, `system`, `skill`: nothing.
  *   None of these has a v1 message-list equivalent, and v1's translator never renders them.
  *
  * Error behaviour: an error mid-translation keeps the operations produced so far and skips `seed-history`.
@@ -256,6 +261,23 @@ export function translateHistoryV2(
         if (boundaryIdx !== -1 && idx < boundaryIdx) continue;
         if (!include(message)) continue;
         if (message.outcome === "interrupted") ops.push({ op: "system-message", text: "Interrupted" });
+        continue;
+      }
+
+      // ─── Subagent result and location switch (Stage 15.11): one system line each, before the no-op fallthrough ───
+      if (message.type === "synthetic" && isSubagentSynthetic(message.metadata)) {
+        if (boundaryIdx !== -1 && idx < boundaryIdx) continue;
+        if (!include(message)) continue;
+        ops.push({ op: "system-message", text: subagentMessageLine(message.metadata, message.text) });
+        continue;
+      }
+      if (message.type === "location-switched") {
+        if (boundaryIdx !== -1 && idx < boundaryIdx) continue;
+        if (!include(message)) continue;
+        ops.push({
+          op: "system-message",
+          text: locationSwitchedLine(message.location.directory, message.previous?.location.directory),
+        });
         continue;
       }
 
@@ -431,7 +453,8 @@ function isAssistantEnded(message: AssistantMessage, laterIdle: boolean): boolea
  * True for the item kinds that can render, once they are complete. A user item renders at once. An assistant message
  * must have ended (`isAssistantEnded`), because an in-flight one is still being streamed, and its live frames render it.
  * A compaction renders only when `completed`, since `running` and `failed` give nothing (see `translateHistoryV2`).
- * Every other kind never renders, so it is never selected.
+ * A subagent's synthetic result and a location switch are complete at once. Every other kind never renders, so it is
+ * never selected.
  *
  * @param message   One item of the message list.
  * @param laterIdle True when an `idle` item comes after this message in the list. Only assistant messages read it.
@@ -440,6 +463,9 @@ function isCompleteRenderable(message: SessionMessageInfo, laterIdle: boolean): 
   if (message.type === "user") return true;
   if (message.type === "assistant") return isAssistantEnded(message, laterIdle);
   if (message.type === "compaction") return message.status === "completed";
+  // A subagent's result and a location switch are complete when they are written (Stage 15.11).
+  if (message.type === "synthetic") return isSubagentSynthetic(message.metadata);
+  if (message.type === "location-switched") return true;
   return false;
 }
 

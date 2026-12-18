@@ -2,8 +2,8 @@
 title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
-updated_by: Claude Code (Claude Opus 5.5)
-updated_at: 2026-12-18--18-33
+updated_by: Claude Code (Claude Haiku 5.5)
+updated_at: 2026-12-18--18-51
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -888,3 +888,40 @@ both sides; octmux has no open work on it. The octmux changes:
 - **No API fixes needed** in `src/`: `tsc --noEmit` is 47 errors, the same set as on 2.0.28 (diffed); `bun test src/`: 736 pass, 1 fail (pre-existing C1.4).
 - **Live check (worktree build, cold directory):** status line `eu.anthropic.claude-opus-5-5 (1M context)`, no version warning, reply `C264-OK`.
 - **Note:** `bun install` of the full tree on the NFS volume took ~955 s from the Mac. Long platform-independent steps like this should run from the Linux host (operator, 2026-12-18).
+
+### 2026-12-18--18-51 — Stage 15.11 — Plain subagent rows, subagent results and location switches in the transcript, OpenCode 2.6.4 parity
+
+**Implemented by:** Claude Code (Claude Haiku 5.5 via /brain Actor, Claude Opus 5.5 orchestrating) — 2026-12-18--18-51
+**Commit(s):** `pending`
+
+Base: `main` at `5ac1daf` (the redacted history; the Stage 15.10 entry cites its pre-redaction hash `a1e4d3e`).
+
+- **Plain subagent rows.** Running subagent children are drawn under the status line whether or not the session has an
+  orchestra badge (`src/subagent-rows.ts`, `src/app.tsx`, `src/components/StatusLine.tsx`). The rows come from the same
+  `subagent-detected`, `subagent-ended` and `subagent-activity` events as the orchestra rows. The orchestra badge rows
+  are unchanged, and the plain rows are drawn only when there is no badge, so an orchestra run never shows a row twice.
+  The orchestra watcher (`src/orchestra-watch.ts`) is not changed.
+- **Subagent result line.** A `synthetic` message whose `metadata.source` is `"subagent"` renders as one system line,
+  `▷ subagent <agent> <child id> <state>: <first line>`, in the live path (`session.synthetic`, `v2-events.ts`) and in
+  the resync path (`translateHistoryV2`, `v2-queries.ts`). The text is in `src/subagent-message.ts`. Other synthetic
+  messages stay no-op.
+- **Location switch line.** A `location-switched` history item, and a live `session.moved` frame, render as one system
+  line naming the directory. The history form also names the previous directory.
+- **Resync selection.** `isCompleteRenderable` selects the subagent result and the location switch, so a gap resync
+  renders the ones the live stream missed.
+- **Tests.** `src/subagent-rows.test.ts`, `src/subagent-message.test.ts`, `src/components/StatusLine.test.ts`, and new
+  cases in `src/backend/v2-events.test.ts` and `src/backend/v2-queries.test.ts`. The `location-switched` case moved out of
+  the no-op test. `bun test src/`: 760 pass, 1 fail (the pre-existing C1.4 byte-equal case). `tsc --noEmit`: 47 errors, the
+  baseline.
+- **README.** A "RAGNART notebook badge" subsection states the same-host limit: the renderer reads the local working
+  directory, so the badge works only when the server runs on the octmux host.
+- **Confirmed, no change: question and permission forms.** `permission.asked`/`replied` and `form.created`/`replied`/
+  `cancelled` are dispatched in `v2-events.ts`, and `form-asked` opens `FormModal` in `app.tsx`. This was confirmed by
+  reading the code only. No live check against OpenCode 2.6.4 was run.
+- **Not touched.** The open "Subagent rows not rendered under the orchestra badge" item in `docs/TODO.md` is in the badge
+  path (`orchestra-watch.ts` queue and drain), which this stage does not change. It stays open.
+- **Known limits.** The live `session.synthetic` and `session.moved` frames carry no message id, so a later gap resync
+  may show the same line again. Both live frame types are typed in `@opencode/client` but were not observed in a capture,
+  so their live shape is unverified against a server.
+- **Tmux notice (not implemented).** A proposal for a notice when a background result arrives while the window is not
+  focused is pending the operator's confirmation.

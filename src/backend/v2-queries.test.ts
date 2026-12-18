@@ -377,6 +377,7 @@ describe("translateHistoryV2", () => {
   });
 
   // Capture §5a: shell, model-switched, synthetic and the other item types have no v1 message-list equivalent.
+  // (A subagent's synthetic result and a location switch render since Stage 15.11; see the tests below.)
   // Capture §4.8: an idle item adds no marker of its own. None of them produces an operation.
   test("items with no v1 message-list equivalent produce no operations", () => {
     const ops = translateHistoryV2([
@@ -386,8 +387,6 @@ describe("translateHistoryV2", () => {
       { id: "sys_1", type: "system", time: { created: T }, text: "system line" },
       { id: "skl_1", type: "skill", time: { created: T }, skill: "s", name: "n", text: "t" },
       { id: "agt_1", type: "agent-switched", time: { created: T }, agent: "general" },
-      // location-switched has a `location` shape that this test does not need, so it is cast from a plain object.
-      { id: "loc_1", type: "location-switched", time: { created: T }, location: { directory: "/x" } } as unknown as SessionMessageInfo,
       idle("idl_1", "succeeded"),
     ]);
     expect(ops).toEqual([]);
@@ -1211,5 +1210,52 @@ describe("translateHistoryFromV2 (Stage 15.6, /redo)", () => {
 
   test("an unknown boundary renders nothing", () => {
     expect(translateHistoryFromV2(messages, "u_missing")).toEqual({ ops: [], renderedIDs: [] });
+  });
+});
+
+// ─── Subagent results and location switches (Stage 15.11) ───
+
+describe("subagent synthetic results and location switches (Stage 15.11)", () => {
+  const SUB_META = { source: "subagent", agent: "general", sessionID: "ses_child_0123456789", state: "completed" };
+
+  test("a subagent synthetic message gives one system-message op, and other synthetic messages none", () => {
+    const ops = translateHistoryV2([
+      { id: "syn_1", type: "synthetic", time: { created: T }, text: "<subagent>\npong\n</subagent>", metadata: SUB_META },
+      { id: "syn_2", type: "synthetic", time: { created: T }, text: "injected", metadata: { source: "shell" } },
+    ]);
+    expect(ops).toEqual([{ op: "system-message", text: "▷ subagent general ses_child_01… completed: pong" }]);
+  });
+
+  test("a location switch gives one system-message op naming the directory it moved from and to", () => {
+    const ops = translateHistoryV2([
+      { id: "loc_1", type: "location-switched", time: { created: T }, location: { directory: "/b" }, previous: { location: { directory: "/a" } } } as unknown as SessionMessageInfo,
+    ]);
+    expect(ops).toEqual([{ op: "system-message", text: "▷ location switched: /a → /b" }]);
+  });
+
+  test("a subagent result before a summary boundary is collapsed; one after it renders", () => {
+    const ops = translateHistoryV2([
+      { id: "syn_1", type: "synthetic", time: { created: T }, text: "old", metadata: SUB_META },
+      compactionCompleted("cmp_1", "summary"),
+      { id: "syn_2", type: "synthetic", time: { created: T }, text: "new", metadata: SUB_META },
+    ]);
+    expect(ops.filter((op) => op.op === "system-message")).toEqual([
+      { op: "system-message", text: "▷ subagent general ses_child_01… completed: new" },
+    ]);
+  });
+
+  test("translateMissedHistoryV2 selects a subagent result and a location switch, and not other synthetic messages", () => {
+    const messages = [
+      { id: "syn_1", type: "synthetic", time: { created: T }, text: "done", metadata: SUB_META },
+      { id: "syn_2", type: "synthetic", time: { created: T }, text: "injected", metadata: { source: "shell" } },
+      { id: "loc_1", type: "location-switched", time: { created: T }, location: { directory: "/b" } },
+    ] as unknown as SessionMessageInfo[];
+    const missed = translateMissedHistoryV2(messages, () => false);
+    expect(missed.renderedIDs).toEqual(["syn_1", "loc_1"]);
+    expect(missed.ops).toEqual([
+      { op: "system-message", text: "▷ subagent general ses_child_01… completed: done" },
+      { op: "system-message", text: "▷ location switched to /b" },
+    ]);
+    expect(translateMissedHistoryV2(messages, () => true)).toEqual({ ops: [], renderedIDs: [] });
   });
 });

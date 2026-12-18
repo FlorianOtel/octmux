@@ -148,6 +148,10 @@ The gate compares the server's MAJOR and MINOR version with the bundled client, 
 | Version cannot be parsed | Warns that the versions could not be compared. |
 | Exact MINOR match | Prints nothing extra. |
 
+### RAGNART notebook badge
+
+With `ragnart.statusline` set in `octmux.json`, the status line shows the rows that the RAGNART renderer prints for the session's working directory. The renderer runs on the octmux host, so the badge works only when the OpenCode server runs on the same host: it reads the local working directory, which a remote server's session directory is not.
+
 ## Output architecture
 
 octmux routes every piece of streamed content through a typed **Block model** with a `Role`:
