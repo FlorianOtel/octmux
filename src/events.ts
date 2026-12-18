@@ -12,7 +12,7 @@ export type FormField = {
   key: string;
   title: string;
   description?: string;
-  /** Observed values: `"string"` and `"boolean"`. */
+  /** Observed values: `"string"`, `"boolean"`, `"number"` and (2.6.4) `"multiselect"` (answer: string array). */
   type: string;
   /** Choice options for a string field; each option's `value` is the answer value. */
   options?: Array<{ value: string; label: string; description?: string }>;

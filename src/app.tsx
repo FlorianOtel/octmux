@@ -23,6 +23,7 @@ import { PermissionStatusLine } from "./components/PermissionStatusLine.tsx";
 import { QuestionModal } from "./components/QuestionModal.tsx";
 import { FormModal } from "./components/FormModal.tsx";
 import { advanceForm, INITIAL_FORM_PROGRESS, type FormProgress } from "./components/form-state.ts";
+import { shouldReopenFormAfterReplyError } from "./components/form-modal-logic.ts";
 import { formatCompactionFailedLine, formatRetryLine, generatingStartAfterMessageCompleted, isNewRetryAttempt } from "./turn-status.ts";
 import { ResyncGate, decideResync, shouldEndCompacting } from "./resync-gate.ts";
 import type { BackendForm, UserTurn } from "./backend/types.ts";
@@ -1366,12 +1367,23 @@ export function App(props: AppProps) {
         commitFormProgress(step.progress);
         return;
       }
-      // Last field accepted: the form is answered. Close first, so a failed reply does not
-      // keep the modal open. The ID stays marked done, so discovery does not re-offer it.
+      // Last field accepted: the form is answered. Close first; the ID is marked done, so discovery does
+      // not re-offer it while the reply is in flight.
       formDoneIDsRef.current.add(open.id);
       endForm();
       props.backend.replyForm(open.sessionID, open.id, step.answer).catch((err: unknown) => {
-        renderer.commitError(`[form reply failed] ${err instanceof Error ? err.message : String(err)}`);
+        const message = err instanceof Error ? err.message : String(err);
+        renderer.commitError(`[form reply failed] ${message}`);
+        // Stage 15.13: a rejected reply leaves the form pending on the server, and the session waits on it,
+        // so a closed modal would hang the session (seen on OpenCode 2.6.4 with FormInvalidAnswerError).
+        // Re-open the same form so the operator can answer again, or press Esc to cancel it on the server.
+        // Not when the server says the form is gone, and not over another form that has opened since.
+        if (shouldReopenFormAfterReplyError(message) && formRef.current === null) {
+          formDoneIDsRef.current.delete(open.id);
+          commitForm(open);
+          commitFormProgress(INITIAL_FORM_PROGRESS);
+          renderer.commitSystemMessage(`▶ Form re-opened: ${open.title} — answer again, or Esc to cancel it`);
+        }
       });
       return;
     }

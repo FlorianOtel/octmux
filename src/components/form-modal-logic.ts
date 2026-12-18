@@ -65,6 +65,7 @@ export function answerForKey(field: FormField, input: string): AnswerResult {
   const text = input.trim();
 
   if (field.type === "boolean") return answerBoolean(text);
+  if (field.type === "multiselect") return answerMultiselect(field, input);
 
   const options = field.options ?? [];
   if (options.length > 0) {
@@ -86,6 +87,31 @@ export function answerForKey(field: FormField, input: string): AnswerResult {
 }
 
 /**
+ * Stage 15.13: a `multiselect` field's answer is a string array (OpenCode 2.6.4 rejects a plain string with
+ * `FormInvalidAnswerError: Expected string array`). A draft of option numbers separated by commas and/or
+ * spaces ("1,3", "1 3") selects those options, in the typed order, without duplicates. With `custom`, any
+ * other non-empty draft becomes a one-item array of the text as typed.
+ */
+function answerMultiselect(field: FormField, input: string): AnswerResult {
+  const text = input.trim();
+  const options = field.options ?? [];
+  const hint = field.custom ? " or type a custom answer" : "";
+  if (options.length > 0 && /^\d+(?:[\s,]+\d+)*$/.test(text)) {
+    const picked: string[] = [];
+    for (const part of text.split(/[\s,]+/)) {
+      const idx = pickChoiceIndex(part, options.length);
+      if (idx === undefined) return { ok: false, error: `Press numbers 1–${options.length} (e.g. 1,3)${hint}` };
+      const value = options[idx]!.value;
+      if (!picked.includes(value)) picked.push(value);
+    }
+    return { ok: true, value: picked };
+  }
+  if (field.custom && text !== "") return { ok: true, value: [input] };
+  if (options.length === 0 && text !== "") return { ok: true, value: [input] };
+  return { ok: false, error: options.length > 0 ? `Press numbers 1–${options.length} (e.g. 1,3)${hint}` : "Type an answer first" };
+}
+
+/**
  * Footer instruction telling the operator how to answer the current field. Phrased per field
  * type, matching the input rules in `answerForKey`: boolean fields take y/n, option fields take
  * their numbers (plus free text when `custom`), and any other field takes typed text.
@@ -93,6 +119,10 @@ export function answerForKey(field: FormField, input: string): AnswerResult {
 export function answerInstruction(field: FormField): string {
   if (field.type === "boolean") return "Press y / n";
   const options = field.options ?? [];
+  if (field.type === "multiselect" && options.length > 0) {
+    const hint = field.custom ? " or type a custom answer" : "";
+    return `Press one or more of 1–${options.length} (e.g. 1,3)${hint}`;
+  }
   if (options.length > 0) {
     const hint = field.custom ? " or type a custom answer" : "";
     return `Press 1–${options.length}${hint}`;
@@ -130,4 +160,13 @@ export function buildAnswer(
     throw new Error(`buildAnswer: no value for field(s) ${missing.join(", ")}`);
   }
   return answer;
+}
+
+/**
+ * Stage 15.13: whether a failed `replyForm` should re-open the form. The server keeps a form pending when it
+ * rejects an answer (e.g. `FormInvalidAnswerError`), so the operator must get another chance or the session
+ * hangs. When the error says the form no longer exists or is already closed, re-opening would only fail again.
+ */
+export function shouldReopenFormAfterReplyError(message: string): boolean {
+  return !/NotFound|not found|already (?:answered|closed|cancelled)|FormClosed|404/i.test(message);
 }

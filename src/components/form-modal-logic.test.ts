@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import type { FormField } from "../events.ts";
-import { answerForKey, answerInstruction, buildAnswer, isLastField } from "./form-modal-logic.ts";
+import { answerForKey, answerInstruction, buildAnswer, isLastField, shouldReopenFormAfterReplyError } from "./form-modal-logic.ts";
 
 // Fixture: the capture-1 choice field (docs/OpenCode-v2-protocol-capture.md §4.6), custom: true.
 const choiceCustom: FormField = {
@@ -207,5 +207,59 @@ describe("answerInstruction: footer wording per field type", () => {
       options: [{ value: "x", label: "X" }],
     };
     expect(answerInstruction(boolWithOptions)).toBe("Press y / n");
+  });
+});
+
+// Stage 15.13: OpenCode 2.6.4 multiselect fields need a string-array answer (the server rejects a string with
+// "FormInvalidAnswerError: Expected string array for form field").
+describe("answerForKey — multiselect (Stage 15.13)", () => {
+  const multi: FormField = {
+    key: "q2",
+    title: "Pick some",
+    type: "multiselect",
+    options: [
+      { value: "alpha", label: "Alpha" },
+      { value: "beta", label: "Beta" },
+      { value: "gamma", label: "Gamma" },
+    ],
+    custom: true,
+  };
+  test("one number gives a one-item array", () => {
+    expect(answerForKey(multi, "2")).toEqual({ ok: true, value: ["beta"] });
+  });
+  test("several numbers, commas or spaces, in typed order, no duplicates", () => {
+    expect(answerForKey(multi, "3,1")).toEqual({ ok: true, value: ["gamma", "alpha"] });
+    expect(answerForKey(multi, "1 3 1")).toEqual({ ok: true, value: ["alpha", "gamma"] });
+    expect(answerForKey(multi, " 1, 2 ")).toEqual({ ok: true, value: ["alpha", "beta"] });
+  });
+  test("an out-of-range number is an error, not custom text", () => {
+    const r = answerForKey(multi, "1,4");
+    expect(r.ok).toBe(false);
+  });
+  test("custom text becomes a one-item array", () => {
+    expect(answerForKey(multi, "something else")).toEqual({ ok: true, value: ["something else"] });
+  });
+  test("without custom, text is rejected", () => {
+    expect(answerForKey({ ...multi, custom: false }, "something").ok).toBe(false);
+  });
+  test("blank is rejected", () => {
+    expect(answerForKey(multi, "  ").ok).toBe(false);
+  });
+  test("instruction mentions picking several", () => {
+    expect(answerInstruction(multi)).toBe("Press one or more of 1–3 (e.g. 1,3) or type a custom answer");
+  });
+  test("buildAnswer keeps the array", () => {
+    expect(buildAnswer([multi], { q2: ["alpha", "gamma"] })).toEqual({ q2: ["alpha", "gamma"] });
+  });
+});
+
+describe("shouldReopenFormAfterReplyError (Stage 15.13)", () => {
+  test("an invalid answer re-opens the form", () => {
+    expect(shouldReopenFormAfterReplyError("FormInvalidAnswerError: Expected string array for form field: q2")).toBe(true);
+  });
+  test("a vanished or closed form does not", () => {
+    expect(shouldReopenFormAfterReplyError("FormNotFoundError: no such form")).toBe(false);
+    expect(shouldReopenFormAfterReplyError("form already answered")).toBe(false);
+    expect(shouldReopenFormAfterReplyError("HTTP 404")).toBe(false);
   });
 });
