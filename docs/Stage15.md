@@ -892,7 +892,7 @@ both sides; octmux has no open work on it. The octmux changes:
 ### 2026-12-18--18-51 — Stage 15.11 — Plain subagent rows, subagent results and location switches in the transcript, OpenCode 2.6.4 parity
 
 **Implemented by:** Claude Code (Claude Haiku 5.5 via /brain Actor, Claude Opus 5.5 orchestrating) — 2026-12-18--18-51
-**Commit(s):** `pending`
+**Commit(s):** `98e8bae`, `347f10a`
 
 Base: `main` at `5ac1daf` (the redacted history; the Stage 15.10 entry cites its pre-redaction hash `a1e4d3e`).
 
