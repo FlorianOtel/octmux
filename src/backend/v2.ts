@@ -70,6 +70,18 @@ const DEFAULT_MODEL_NULL_RETRIES = 2;
 const DEFAULT_MODEL_NULL_RETRY_DELAY_MS = 250;
 
 /**
+ * Stage 15.9: readiness gate for a directory (see `V2Backend.locationReady`). For about 1-2 s after the
+ * first request for a directory, OpenCode 2.6.4 answers `model.list` / `model.default` before that
+ * directory's config is loaded: the list is empty or unfiltered (built-in free models, local Ollama
+ * discovery) and the default is null or an arbitrary model. octmux then adopted those answers. The gate
+ * polls both until READY_STABLE_READS consecutive reads agree (non-empty list, default in the list),
+ * at most READY_MAX_POLLS times, READY_POLL_MS apart, then proceeds either way.
+ */
+const READY_STABLE_READS = 3;
+const READY_POLL_MS = 250;
+const READY_MAX_POLLS = 32;
+
+/**
  * Runs one SDK call and converts an error status into `{ ok: false }`.
  *
  * Only a `Transport` failure (the fetch itself rejected) is rethrown, as the BackendSession convention
@@ -306,6 +318,15 @@ export class V2Backend implements Backend {
   /** Per-session model last sent with `switchModel`. Lets `setModel` skip an unchanged model. */
   private readonly lastModelBySession = new Map<string, ModelRef>();
 
+  /** Stage 15.9: one readiness wait per directory, shared by concurrent callers (see `locationReady`). */
+  private readonly readyByDirectory = new Map<string, Promise<void>>();
+
+  /** The SDK client: built from `baseUrl` in production, injected by the tests. */
+  private readonly client: OpenCodeClient;
+
+  /** Stage 15.9: whether `locationReady` waits (see the constructor). */
+  private readonly readyGate: boolean;
+
   /** TTL cache for `isSessionDescendant`. See `src/backend/v2-ancestry.ts`. */
   private readonly ancestryCache: AncestryCache = new Map();
 
@@ -320,9 +341,15 @@ export class V2Backend implements Backend {
   constructor(
     baseUrl: string,
     private readonly cwd: string,
-    private readonly client: OpenCodeClient = OpenCode.make({ baseUrl, headers: getAuthHeaders() }),
+    client?: OpenCodeClient,
     private readonly configHint: string = DEFAULT_CONFIG_HINT,
+    // Stage 15.9: the per-directory readiness gate (see `locationReady`). Default: on when the real client
+    // is built here (production), off when a client is injected (the unit tests' fakes give canned single
+    // answers). A test of the gate itself passes `true`.
+    readyGate?: boolean,
   ) {
+    this.client = client ?? OpenCode.make({ baseUrl, headers: getAuthHeaders() });
+    this.readyGate = readyGate ?? client === undefined;
     this.session = {
       // --- Read-style operations. Resolve `undefined` on an error status. ---
 
@@ -669,6 +696,7 @@ export class V2Backend implements Backend {
    * An error status is not repeated. SECURITY: only the two IDs leave this method (see above).
    */
   private async defaultModelRef(directory: string): Promise<{ providerID: string; id: string } | undefined> {
+    await this.locationReady(directory);
     let outcome = await attempt(() => this.client.model.default({ location: { directory } }));
     for (let retry = 0; retry < DEFAULT_MODEL_NULL_RETRIES && outcome.ok && outcome.value?.data === null; retry++) {
       await new Promise((resolve) => setTimeout(resolve, DEFAULT_MODEL_NULL_RETRY_DELAY_MS));
@@ -684,9 +712,49 @@ export class V2Backend implements Backend {
    * returns plaintext API keys. See `toProviderCatalog` for the "connected" decision.
    */
   async listProviders(): Promise<{ data?: ProviderCatalog }> {
+    await this.locationReady(this.cwd);
     const outcome = await attempt(() => this.client.model.list({ location: { directory: this.cwd } }));
     if (!outcome.ok) return {};
     return { data: toProviderCatalog(outcome.value.data) };
+  }
+
+  /**
+   * Stage 15.9: resolves once the server serves `directory` with its loaded config (see READY_* above).
+   * One wait per directory; later calls reuse the settled promise. The gate only keeps polling while the
+   * answers are well-formed but unsettled: an error status or an unexpected shape ends it at once, so a
+   * server without this behaviour (or a test double) is not slowed down. It never rejects.
+   */
+  private locationReady(directory: string): Promise<void> {
+    if (!this.readyGate) return Promise.resolve();
+    let ready = this.readyByDirectory.get(directory);
+    if (!ready) {
+      ready = this.waitForStableModels(directory);
+      this.readyByDirectory.set(directory, ready);
+    }
+    return ready;
+  }
+
+  private async waitForStableModels(directory: string): Promise<void> {
+    let last: string | undefined;
+    let stable = 0;
+    for (let poll = 0; poll < READY_MAX_POLLS; poll++) {
+      const list = await attempt(() => this.client.model.list({ location: { directory } }));
+      if (!list.ok) return;
+      const models = list.value?.data;
+      if (!Array.isArray(models)) return;
+      const dflt = await attempt(() => this.client.model.default({ location: { directory } }));
+      if (!dflt.ok) return;
+      const def = dflt.value?.data;
+      const settled =
+        models.length > 0 && !!def && models.some((m) => m.providerID === def.providerID && m.id === def.id);
+      const signature = settled
+        ? `${def!.providerID}/${def!.id}|${models.map((m) => `${m.providerID}/${m.id}`).sort().join(",")}`
+        : undefined;
+      stable = signature !== undefined && signature === last ? stable + 1 : signature !== undefined ? 1 : 0;
+      last = signature;
+      if (stable >= READY_STABLE_READS) return;
+      await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
+    }
   }
 
   /**

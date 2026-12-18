@@ -356,6 +356,62 @@ describe("V2Backend.session.create (capture §5 /api/session POST, location body
   });
 });
 
+// Stage 15.9: OpenCode 2.6.4 answers model.list / model.default for a new directory before its config is
+// loaded (empty or unfiltered list, null or arbitrary default). The gate waits for stable answers.
+describe("V2Backend readiness gate (OpenCode 2.6.4: config not yet loaded for a new directory)", () => {
+  const OPUS = { providerID: "amazon-bedrock-eu", id: "eu.anthropic.claude-opus-5-5" };
+  const FREE = { providerID: "opencode", id: "deepseek-v4.1-flash-free" };
+  const LOADED = { data: [{ ...OPUS, name: "Opus", limit: { context: 1000000 }, capabilities: { tools: true } }] };
+
+  /** model.list / model.default answer from the two queues in order; the last answer repeats. */
+  function gatedFake(lists: unknown[], defaults: unknown[]) {
+    const { client, calls } = makeFake();
+    const model = client.model as unknown as { list: (i: unknown) => Promise<unknown>; default: (i: unknown) => Promise<unknown> };
+    model.list = async (input) => {
+      calls.push({ method: "model.list", input });
+      return lists.length > 1 ? lists.shift() : lists[0];
+    };
+    model.default = async (input) => {
+      calls.push({ method: "model.default", input });
+      return defaults.length > 1 ? defaults.shift() : defaults[0];
+    };
+    return { client, calls };
+  }
+
+  test("waits past the unloaded answers and returns the configured default", async () => {
+    const { client } = gatedFake(
+      [{ data: [] }, { data: [FREE] }, LOADED],
+      [{ data: null }, { data: FREE }, { data: OPUS }],
+    );
+    const backend = new V2Backend(BASE, CWD, client, undefined, true);
+    expect(await backend.getDefaultModelConfig()).toEqual({ data: { model: "amazon-bedrock-eu/eu.anthropic.claude-opus-5-5" } });
+  });
+
+  test("waits once per directory; later calls do not poll again", async () => {
+    const { client, calls } = gatedFake([LOADED], [{ data: OPUS }]);
+    const backend = new V2Backend(BASE, CWD, client, undefined, true);
+    await backend.getDefaultModelConfig();
+    const afterFirst = calls.length;
+    await backend.getDefaultModelConfig();
+    await backend.listProviders();
+    // The second default and the list are one call each: no further polling.
+    expect(calls.length - afterFirst).toBe(2);
+  });
+
+  test("an error status ends the wait at once", async () => {
+    const { client, calls } = makeFake({ "model.list": new Error("HTTP 500"), "model.default": { data: OPUS } });
+    const backend = new V2Backend(BASE, CWD, client, undefined, true);
+    await backend.getDefaultModelConfig();
+    expect(calls.filter((c) => c.method === "model.list")).toHaveLength(1);
+  });
+
+  test("an injected client has the gate off by default (no polling)", async () => {
+    const { client, calls } = gatedFake([LOADED], [{ data: OPUS }]);
+    await new V2Backend(BASE, CWD, client).getDefaultModelConfig();
+    expect(calls.map((c) => c.method)).toEqual(["model.default"]);
+  });
+});
+
 describe("V2Backend.session.fork (capture §5 fork, SessionForkInput has no directory)", () => {
   test("calls session.fork with sessionID only", async () => {
     const { client, calls } = makeFake({ "session.fork": v2Session({ id: "ses_fork" }) });
