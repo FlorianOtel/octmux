@@ -923,5 +923,8 @@ Base: `main` at `5ac1daf` (the redacted history; the Stage 15.10 entry cites its
 - **Known limits.** The live `session.synthetic` and `session.moved` frames carry no message id, so a later gap resync
   may show the same line again. Both live frame types are typed in `@opencode/client` but were not observed in a capture,
   so their live shape is unverified against a server.
-- **Tmux notice (not implemented).** A proposal for a notice when a background result arrives while the window is not
-  focused is pending the operator's confirmation.
+- **Tmux notice.** When a subagent result wakes an idle session (no generation in progress) and the window of the REPL pane is
+  not the active window, octmux shows `octmux: subagent <agent> <state>` in tmux for 4 s (`src/tmux-notify.ts`, hooked in
+  `src/app.tsx`). The check is `tmux display-message -p -t <pane> #{window_active}`, and the notice is `tmux display-message -d
+  4000 -t <pane>`. Nothing runs outside tmux or with `--no-tmux-guard`; at most one notice per 2 s; failures are ignored. The
+  `system-message` event carries the agent and state for it (`src/events.ts`, `src/backend/v2-events.ts`).

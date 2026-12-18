@@ -53,7 +53,7 @@ export type ReplEvent =
   | { kind: "foreign-user-turn"; messageID: string; text: string }
   | { kind: "model-switched"; sessionID: string; providerID: string; modelID: string }
   // A transcript line with no block: a subagent's synthetic result, or a location switch (Stage 15.11, src/subagent-message.ts).
-  | { kind: "system-message"; text: string }
+  | { kind: "system-message"; text: string; subagent?: { agent?: string; state?: string } }
   // ─── Kinds emitted by the v2 translator (`src/backend/v2-events.ts`); `app.tsx` handles them.
   // app.tsx also builds `form-asked`
   // itself in its missed-form discovery pass. Plan reference: PLAN-C2C3.md §B.1.

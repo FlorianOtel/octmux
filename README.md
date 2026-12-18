@@ -138,7 +138,7 @@ A v2 server is supported natively. The optional `server.directory` or `server.di
 
 ### Version gate
 
-The gate compares the server's MAJOR and MINOR version with the bundled client, `@opencode/client` 2.0.28. PATCH is ignored.
+The gate compares the server's MAJOR and MINOR version with the bundled client, `@opencode/client` 2.6.4. PATCH is ignored.
 
 | Result | Message |
 |---|---|

@@ -13,6 +13,7 @@ import type { Backend } from "./backend/types.ts";
 import { Visibility } from "./renderer/visibility.ts";
 import { BlockBufferRenderer } from "./renderer/block-buffer.ts";
 import { TmuxWindowRenderer } from "./renderer/tmux-window.ts";
+import { TmuxNotifier } from "./tmux-notify.ts";
 import type { Renderer } from "./renderer/types.ts";
 import { createPasteFilter } from "./paste-filter.ts";
 import { deriveWorktreeSlug, deriveWorktreePaths, createWorktree } from "./utils/worktree.ts";
@@ -530,6 +531,7 @@ const pasteFilter = createPasteFilter(process.stdin);
 // Stub-closure pattern: define a placeholder onRedraw function, then fill it in
 // after render() returns. This breaks the circular dependency where <App> needs
 // onRedraw (which needs the Ink instance) and the Ink instance needs <App>.
+const tmuxNotifier = new TmuxNotifier({ enabled: !noTmuxGuard, env: process.env });
 let onRedraw: () => void = () => {};
 const appElement = (
   <App
@@ -544,6 +546,7 @@ const appElement = (
     setPasteCallback={pasteFilter.setPasteCallback}
     singleMode={single}
     ragnartStatusline={loadedConfig?.config.ragnart?.statusline}
+    tmuxNotifier={tmuxNotifier}
   />
 );
 const inkInstance = render(appElement, { exitOnCtrlC: false, stdin: pasteFilter.stream as unknown as NodeJS.ReadStream });

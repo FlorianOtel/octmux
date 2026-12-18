@@ -5,6 +5,7 @@ import { LineEditor } from "./editor.ts";
 import { OrchestraWatcher, type OrchestraBadge } from "./orchestra-watch.ts";
 import { RagnartWatcher, type RagnartBadge } from "./ragnart-watch.ts";
 import { addPlainRow, removePlainRow, touchPlainRow, type PlainSubagentRow } from "./subagent-rows.ts";
+import type { TmuxNotifier } from "./tmux-notify.ts";
 import type { ReplEvent } from "./events.ts";
 import { mintUserMessageID } from "./message-id.ts";
 import { applyHistory, type HistoryOp } from "./replay.ts";
@@ -103,6 +104,8 @@ type AppProps = {
   singleMode: boolean;
   // Path to ragnart-statusline.sh from octmux.json (ragnart.statusline). Undefined: the RAGNART badge is off.
   ragnartStatusline?: string;
+  // tmux notice when a subagent result wakes an idle session (Stage 15.11). Undefined: no notice.
+  tmuxNotifier?: TmuxNotifier;
 };
 
 /**
@@ -979,6 +982,8 @@ export function App(props: AppProps) {
         else if (ev.kind === "system-message") {
           // A subagent's result or a location switch (Stage 15.11): one transcript line.
           renderer.commitSystemMessage(ev.text);
+          // A background result waking an idle session: tell the operator if this window is not focused.
+          if (ev.subagent && !isGeneratingRef.current) props.tmuxNotifier?.notifySubagent(ev.subagent.agent, ev.subagent.state);
         }
         else if (ev.kind === "model-switched") {
           // A foreign client (e.g. P4OC mobile app) switched the model on a shared session.

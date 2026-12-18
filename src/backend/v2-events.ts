@@ -1068,7 +1068,13 @@ export class V2EventTranslator {
   private syntheticItem(data: Json): ReplEvent | null {
     const metadata = isRecord(data.metadata) ? data.metadata : undefined;
     if (!isSubagentSynthetic(metadata)) return null;
-    return { kind: "system-message", text: subagentMessageLine(metadata, asString(data.text) ?? "") };
+    const agent = asString(metadata?.agent);
+    const state = asString(metadata?.state) ?? asString(metadata?.status);
+    return {
+      kind: "system-message",
+      text: subagentMessageLine(metadata, asString(data.text) ?? ""),
+      subagent: { agent, state },
+    };
   }
 
   /**

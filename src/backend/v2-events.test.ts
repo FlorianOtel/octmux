@@ -1291,7 +1291,11 @@ describe("v2 translator: a subagent's synthetic result and a location switch (St
       metadata: { source: "subagent", agent: "general", sessionID: CHILD, state: "completed" },
     }).frames);
     expect(events).toEqual([
-      { kind: "system-message", text: "▷ subagent general ses_child_01… completed: pong" },
+      {
+        kind: "system-message",
+        text: "▷ subagent general ses_child_01… completed: pong",
+        subagent: { agent: "general", state: "completed" },
+      },
     ]);
   });
 
