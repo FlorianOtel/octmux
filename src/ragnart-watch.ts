@@ -69,6 +69,7 @@ function sameLines(a: string[] | null, b: string[] | null): boolean {
  */
 export class RagnartWatcher extends EventEmitter {
   private rendererPath: string | undefined;
+  private baseCwd: string;
   private cwd: string;
   private exec: RagnartExec;
   private pollInterval: ReturnType<typeof setInterval> | null = null;
@@ -82,7 +83,8 @@ export class RagnartWatcher extends EventEmitter {
   constructor(options: { rendererPath: string | undefined; cwd?: string; exec?: RagnartExec }) {
     super();
     this.rendererPath = options.rendererPath;
-    this.cwd = options.cwd ?? process.cwd();
+    this.baseCwd = options.cwd ?? process.cwd();
+    this.cwd = this.baseCwd;
     this.exec = options.exec ?? defaultExec;
   }
 
@@ -100,6 +102,17 @@ export class RagnartWatcher extends EventEmitter {
     const next = sessionID === "" ? null : sessionID;
     if (next === this.sessionID) return;
     this.sessionID = next;
+    void this.refresh();
+  }
+
+  /**
+   * Sets the local directory the renderer reads; undefined restores the construction cwd.
+   * A change refreshes at once, like a session change.
+   */
+  setCwd(dir: string | undefined): void {
+    const next = dir ?? this.baseCwd;
+    if (next === this.cwd) return;
+    this.cwd = next;
     void this.refresh();
   }
 

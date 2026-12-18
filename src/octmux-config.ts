@@ -465,3 +465,22 @@ export function mapServerDirectory(localDirectory: string, directoryMap: Record<
   if (rest === "" || rest === "/") return remote;
   return remote === "/" ? rest : `${remote}${rest}`;
 }
+
+/**
+ * Translates a server path back into the local directory, the inverse of mapServerDirectory.
+ *
+ * Used when a session moves to a server directory and the local status line must follow it.
+ * Each directoryMap entry is read the other way round (server prefix → local prefix), then the
+ * same whole-segment, longest-prefix rule applies. Returns undefined when no server prefix matches.
+ * When two local prefixes map to the same server prefix, the later entry wins.
+ *
+ * Example: unmapServerDirectory("/Volumes/Disks/projects/x", { "/mnt/nfs": "/Volumes/Disks" })
+ *          → "/mnt/nfs/projects/x"
+ */
+export function unmapServerDirectory(serverDirectory: string, directoryMap: Record<string, string>): string | undefined {
+  const inverse: Record<string, string> = {};
+  for (const [local, remote] of Object.entries(directoryMap)) {
+    inverse[remote] = local;
+  }
+  return mapServerDirectory(serverDirectory, inverse);
+}

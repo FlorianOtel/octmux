@@ -152,6 +152,8 @@ The gate compares the server's MAJOR and MINOR version with the bundled client, 
 
 With `ragnart.statusline` set in `octmux.json`, the status line shows the rows that the RAGNART renderer prints for the session's working directory. The renderer runs on the octmux host, so the badge works only when the OpenCode server runs on the same host: it reads the local working directory, which a remote server's session directory is not.
 
+After the session moves to another folder, the badge follows it: on the same host, and with `server.directoryMap` the moved folder is mapped back to the local path; with `server.directory` set the badge keeps the launch folder.
+
 ## Output architecture
 
 octmux routes every piece of streamed content through a typed **Block model** with a `Role`:

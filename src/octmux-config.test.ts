@@ -8,6 +8,7 @@ import {
   checkFilePermissions,
   loadOctmuxConfig,
   mapServerDirectory,
+  unmapServerDirectory,
 } from "./octmux-config.ts";
 
 // Every test works inside one fresh temp directory, removed in afterAll.
@@ -546,5 +547,39 @@ describe("mapServerDirectory", () => {
   test("a root key or value maps every path", () => {
     expect(mapServerDirectory("/a/b", { "/": "/srv" })).toBe("/srv/a/b");
     expect(mapServerDirectory("/srv/a", { "/srv": "/" })).toBe("/a");
+  });
+});
+
+describe("unmapServerDirectory", () => {
+  const map = { "/mnt/nfs": "/Volumes/Disks" };
+
+  test("rewrites the matching server prefix back to the local prefix", () => {
+    expect(unmapServerDirectory("/Volumes/Disks/projects/app/octmux", map)).toBe(
+      "/mnt/nfs/projects/app/octmux",
+    );
+  });
+
+  test("an exact server prefix maps to the local prefix itself", () => {
+    expect(unmapServerDirectory("/Volumes/Disks", map)).toBe("/mnt/nfs");
+  });
+
+  test("matches whole path segments only", () => {
+    expect(unmapServerDirectory("/Volumes/Disks2/x", map)).toBeUndefined();
+  });
+
+  test("returns undefined when no server prefix matches", () => {
+    expect(unmapServerDirectory("/home/someone/x", map)).toBeUndefined();
+  });
+
+  test("the longest server prefix wins", () => {
+    const nested = { "/mnt/nfs": "/Volumes/Disks", "/mnt/nfs/app": "/Users/dev/app" };
+    expect(unmapServerDirectory("/Users/dev/app/projects/a", nested)).toBe("/mnt/nfs/app/projects/a");
+    expect(unmapServerDirectory("/Volumes/Disks/other", nested)).toBe("/mnt/nfs/other");
+  });
+
+  test("is the inverse of mapServerDirectory for a mapped path", () => {
+    const local = "/mnt/nfs/projects/x";
+    const server = mapServerDirectory(local, map)!;
+    expect(unmapServerDirectory(server, map)).toBe(local);
   });
 });

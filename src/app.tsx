@@ -106,6 +106,8 @@ type AppProps = {
   singleMode: boolean;
   // Path to ragnart-statusline.sh from octmux.json (ragnart.statusline). Undefined: the RAGNART badge is off.
   ragnartStatusline?: string;
+  // Maps a moved session's server directory to the local one for the RAGNART badge (Stage 15.16). Undefined: no follow.
+  ragnartLocalDirectoryFor?: (serverPath: string) => string | undefined;
   // tmux notice when a subagent result wakes an idle session (Stage 15.11). Undefined: no notice.
   tmuxNotifier?: TmuxNotifier;
 };
@@ -995,7 +997,12 @@ export function App(props: AppProps) {
           // A subagent's result or a location switch (Stage 15.11): one transcript line.
           renderer.commitSystemMessage(ev.text);
           // A location switch moves the status line's project label (Stage 15.12).
-          if (ev.moved) setMovedDirectory(ev.moved.directory);
+          if (ev.moved) {
+            setMovedDirectory(ev.moved.directory);
+            // The RAGNART badge follows the session's folder too (Stage 15.16); no mapping means it stays put.
+            const localDirectory = props.ragnartLocalDirectoryFor?.(ev.moved.directory);
+            if (localDirectory !== undefined) ragnartWatcherRef.current?.setCwd(localDirectory);
+          }
           // A background result waking an idle session: tell the operator if this window is not focused.
           if (ev.subagent && !isGeneratingRef.current) props.tmuxNotifier?.notifySubagent(ev.subagent.agent, ev.subagent.state);
         }
@@ -1417,6 +1424,7 @@ export function App(props: AppProps) {
     // Stage 15.12: the rows and the project label belong to the session that was on screen.
     setPlainSubagents([]);
     setMovedDirectory(undefined);
+    ragnartWatcherRef.current?.setCwd(undefined); // Stage 15.16: the badge goes back to the launch folder.
     setSessionID(newID);
     try {
       const sess = await props.backend.session.get(newID);

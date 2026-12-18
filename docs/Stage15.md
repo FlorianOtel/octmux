@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Haiku 5.5)
-updated_at: 2026-12-18--22-32
+updated_at: 2026-12-18--22-37
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -1022,3 +1022,15 @@ event that never arrives.
 - **Tests:** `bun test src/`: 830 pass, 1 fail (pre-existing C1.4). `tsc --noEmit`: 47, unchanged, none in touched files. New or changed tests cover the parser, the watcher rows (fed from state, no `notifySubagentStarted` calls), the row text, the formatters, `prettyModelName`, and the walk (a grandchild and a child in another directory, the depth bound, a cycle, failures, and the TTL).
 - **Live checks (OpenCode 2.6.4, anthropic profile):** a `/brain` run with three parallel researchers in a scratch directory. The rows showed the main row and each running worker with a short model name, its live shell activity, and `ctx 0/1M (0%)` for a fresh worker. Σ$ matched the server's parent plus children cost at two timestamps. The rows cleared when the run ended. A parity check on another live session with 18 descendants matched the server's `parentID` tree exactly.
 - **Known limits:** a worker that starts and ends inside one 3 s publisher tick never gets a row. Its cost still counts in Σ$. Desktop was not observed. The rows carry no cost.
+
+### 2026-12-18--21-30 — Stage 15.16 — The RAGNART badge follows the session's folder after a move
+
+**Implemented by:** Claude Code (Claude Haiku 5.5) — 2026-12-18--21-30
+**Commit(s):** the commit titled "fix(octmux): Stage 15.16 — the RAGNART badge follows the session's folder after a move" (`git log --grep 'Stage 15.16'`)
+
+- **Report:** after the agent moved the session (`session.moved`), the RAGNART badge kept the launch folder and printed "notebook unclear: session state says <nb>, this session's folder is <startup dir>".
+- **Cause:** the watcher took its `--cwd` once, at construction.
+- **Fix (`src/ragnart-watch.ts`):** `setCwd(dir)` sets the renderer's `--cwd`; `undefined` restores the launch folder. A change re-renders at once.
+- **Fix (`src/octmux-config.ts`):** `unmapServerDirectory` is the inverse of `mapServerDirectory`: the moved server path maps back to the local folder through `server.directoryMap`, with the same whole-segment, longest-prefix rule.
+- **Fix (`src/app.tsx`, `src/index.tsx`):** on `session.moved` the badge follows the mapped folder. With `server.directory` set, or with no `directoryMap` prefix matching, it keeps its folder. A session switch or `/new` restores the launch folder.
+- **Tests:** `setCwd` (next run uses the new `--cwd`, immediate re-render, same directory is a no-op, `undefined` restores); `unmapServerDirectory` (match, no match, segment boundary, longest prefix, inverse of `mapServerDirectory`).

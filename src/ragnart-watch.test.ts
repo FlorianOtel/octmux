@@ -200,3 +200,66 @@ describe("RagnartWatcher session changes", () => {
     w.dispose();
   });
 });
+
+describe("RagnartWatcher setCwd", () => {
+  test("the next renderer run uses the new --cwd", async () => {
+    const { exec, calls } = fakeExec([json(["row"])]);
+    const w = watcherWith(exec);
+    w.setOcSessionID("ses_one");
+    await settle();
+    w.setCwd("/moved/dir");
+    await settle();
+    expect(calls.map((c) => c.args[1])).toEqual(["/work/dir", "/moved/dir"]);
+    w.dispose();
+  });
+
+  test("a change re-renders at once, without waiting for the poll", async () => {
+    const { exec, calls } = fakeExec([json(["first"]), json(["second"])]);
+    const w = watcherWith(exec);
+    const emitted = collect(w);
+    w.setOcSessionID("ses_one");
+    await settle();
+    w.setCwd("/moved/dir");
+    await settle();
+    expect(calls).toHaveLength(2);
+    expect(emitted).toEqual([{ lines: ["first"] }, { lines: ["second"] }]);
+    w.dispose();
+  });
+
+  test("setting the same directory again does not run the renderer", async () => {
+    const { exec, calls } = fakeExec([json(["row"])]);
+    const w = watcherWith(exec);
+    w.setOcSessionID("ses_one");
+    await settle();
+    w.setCwd("/moved/dir");
+    await settle();
+    w.setCwd("/moved/dir");
+    await settle();
+    expect(calls).toHaveLength(2);
+    w.dispose();
+  });
+
+  test("setCwd(undefined) restores the construction cwd", async () => {
+    const { exec, calls } = fakeExec([json(["row"])]);
+    const w = watcherWith(exec);
+    w.setOcSessionID("ses_one");
+    await settle();
+    w.setCwd("/moved/dir");
+    await settle();
+    w.setCwd(undefined);
+    await settle();
+    expect(calls.map((c) => c.args[1])).toEqual(["/work/dir", "/moved/dir", "/work/dir"]);
+    w.dispose();
+  });
+
+  test("setCwd(undefined) before any move does not run the renderer", async () => {
+    const { exec, calls } = fakeExec([json(["row"])]);
+    const w = watcherWith(exec);
+    w.setOcSessionID("ses_one");
+    await settle();
+    w.setCwd(undefined);
+    await settle();
+    expect(calls).toHaveLength(1);
+    w.dispose();
+  });
+});

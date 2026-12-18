@@ -4,7 +4,7 @@ import { render } from "ink";
 import inkInstancesMap from "../node_modules/ink/build/instances.js";
 import { execFileSync } from "node:child_process";
 import { setAuthPassword } from "./auth-headers.ts";
-import { loadOctmuxConfig, mapServerDirectory, type OctmuxConfig } from "./octmux-config.ts";
+import { loadOctmuxConfig, mapServerDirectory, unmapServerDirectory, type OctmuxConfig } from "./octmux-config.ts";
 import { detectProtocol, compareVersions, BUNDLED_OC_CLIENT_VERSION } from "./protocol-detect.ts";
 import { redactUrl } from "./utils/redact-url.ts";
 import { App } from "./app.tsx";
@@ -343,6 +343,12 @@ if (configServerDirectory !== undefined) {
 } else if (directoryMap !== undefined) {
   console.log(`octmux: no server.directoryMap prefix matches ${cwd}; sending it unchanged`);
 }
+// The local directory the RAGNART badge reads when the session moves to a server path (Stage 15.16).
+// undefined: the badge cannot follow (server.directory pins one path, or no directoryMap prefix matches).
+const ragnartLocalDirectoryFor = (serverPath: string): string | undefined => {
+  if (configServerDirectory !== undefined) return undefined;
+  return directoryMap !== undefined ? unmapServerDirectory(serverPath, directoryMap) : serverPath;
+};
 
 // Startup session operations (get/list/fork/create below) go through the Backend seam.
 // configHint names the config file in v2 LocationNotFoundError messages (the file that sets server.directory).
@@ -546,6 +552,7 @@ const appElement = (
     setPasteCallback={pasteFilter.setPasteCallback}
     singleMode={single}
     ragnartStatusline={loadedConfig?.config.ragnart?.statusline}
+    ragnartLocalDirectoryFor={ragnartLocalDirectoryFor}
     tmuxNotifier={tmuxNotifier}
   />
 );
