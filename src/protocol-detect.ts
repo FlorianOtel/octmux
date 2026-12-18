@@ -63,7 +63,7 @@ export type VersionGate =
  * not). KEEP THIS IN SYNC with the "@opencode/client" entry in package.json.
  * The test file asserts the two agree.
  */
-export const BUNDLED_OC_CLIENT_VERSION = "2.0.28";
+export const BUNDLED_OC_CLIENT_VERSION = "2.6.4";
 
 /**
  * Path of the v1 health endpoint.

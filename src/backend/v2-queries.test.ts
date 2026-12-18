@@ -121,7 +121,6 @@ function compactionCompleted(id: string, summary: string, reason: "auto" | "manu
     reason,
     model: MODEL,
     summary,
-    recent: "",
     cost: 0,
     tokens: usage(0),
   };
