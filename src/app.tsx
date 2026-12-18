@@ -32,7 +32,7 @@ import { formatForeignRevertLine, formatRedoLine, formatRevertBanner, formatReve
 import { SlashCompletionOverlay } from "./components/SlashCompletionOverlay.tsx";
 import { ToggleStatusLine } from "./components/ToggleStatusLine.tsx";
 import { expandCommands, setServerCommands } from "./command-registry.ts";
-import { fetchGitBranch, getContextWindow, getToolCallSupport, getDefaultModel, resolveSendModel, prettyModelName, contextLabel, validateModel, deriveProjectName, abandonHint, formatRunEnded } from "./utils/formatters.ts";
+import { fetchGitBranch, getContextWindow, getToolCallSupport, pickSendModel, prettyModelName, contextLabel, validateModel, deriveProjectName, abandonHint, formatRunEnded } from "./utils/formatters.ts";
 
 const TOGGLES_CONFIG = loadTogglesConfig();
 
@@ -1136,15 +1136,11 @@ export function App(props: AppProps) {
         const sess = await props.backend.session.get(sessionID);
         // Stage 15.6: a revert staged earlier (by octmux or another client) shows its banner after a resume.
         setRevertState(sess?.revert ?? null);
-        if (sess?.model) {
-          setActiveModel({ providerID: sess.model.providerID, modelID: sess.model.id });
-        } else {
-          // No model bound to session yet — seed from server config default
-          const defaultModel = await getDefaultModel(props.backend);
-          if (defaultModel) {
-            setActiveModel(defaultModel);
-          }
-        }
+        // Stage 15.9: the session's bound model is used only when it is available here; otherwise (or with
+        // no bound model) the server config default is the seed.
+        const bound = sess?.model ? { providerID: sess.model.providerID, modelID: sess.model.id } : null;
+        const seed = await pickSendModel(bound, props.backend);
+        if (seed.model) setActiveModel(seed.model);
       } catch {
         // No model set on session yet; /model command will set activeModel
       }
@@ -1372,15 +1368,11 @@ export function App(props: AppProps) {
     setSessionID(newID);
     try {
       const sess = await props.backend.session.get(newID);
-      if (sess?.model) {
-        setActiveModel({ providerID: sess.model.providerID, modelID: sess.model.id });
-      } else {
-        // No model bound to session yet — seed from server config default
-        const defaultModel = await getDefaultModel(props.backend);
-        if (defaultModel) {
-          setActiveModel(defaultModel);
-        }
-      }
+      // Stage 15.9: the session's bound model is used only when it is available here; otherwise (or with
+      // no bound model) the server config default is the seed.
+      const bound = sess?.model ? { providerID: sess.model.providerID, modelID: sess.model.id } : null;
+      const seed = await pickSendModel(bound, props.backend);
+      if (seed.model) setActiveModel(seed.model);
       setSessionLabel(sess?.title || newID.slice(0, 8));
     } catch { /* leave activeModel as-is */ }
     renderer.commitSystemMessage(banner);
@@ -1837,18 +1829,14 @@ export function App(props: AppProps) {
         // In a shared session, foreign turns may have set activeModel to an
         // unsupported model (e.g. from mobile app). This check prevents the
         // server from rejecting the request.
-        if (activeModel) {
-          const validModel = await validateModel(props.backend, activeModel.providerID, activeModel.modelID);
-          if (!validModel) {
-            renderer.commitSystemMessage(
-              `active model ${activeModel.providerID}/${activeModel.modelID} not available — falling back to default`,
-            );
-            const fallback = await getDefaultModel(props.backend);
-            if (fallback) {
-              setActiveModel(fallback);
-            }
-          }
+        // Stage 15.9: the command is sent with the checked model (pickSendModel), not the stale one.
+        const cmdPick = await pickSendModel(activeModel, props.backend);
+        if (cmdPick.unavailable && activeModel) {
+          renderer.commitSystemMessage(
+            `active model ${activeModel.providerID}/${activeModel.modelID} not available — falling back to default`,
+          );
         }
+        if (cmdPick.model && cmdPick.model !== activeModel) setActiveModel(cmdPick.model);
 
         // Mobile-Companion Part B: backstop for custom commands whose .md content
         // begins with "# /cmdname". OpenCode injects this heading as the first H1
@@ -1864,7 +1852,7 @@ export function App(props: AppProps) {
             name: cmdName,
             args,
             promptID: ownID,
-            model: activeModel ?? undefined,
+            model: cmdPick.model ?? undefined,
           });
         } catch (err) {
           setIsGenerating(false);
@@ -1897,23 +1885,18 @@ export function App(props: AppProps) {
     // In a shared session, foreign turns may have set activeModel to an unsupported
     // model (e.g. from mobile app). This check prevents the server from rejecting
     // the prompt request.
-    if (activeModel) {
-      const validModel = await validateModel(props.backend, activeModel.providerID, activeModel.modelID);
-      if (!validModel) {
-        renderer.commitSystemMessage(
-          `active model ${activeModel.providerID}/${activeModel.modelID} not available — falling back to default`,
-        );
-        const fallback = await getDefaultModel(props.backend);
-        if (fallback) {
-          setActiveModel(fallback);
-        }
-      }
-    }
-
     // Stage 15.8: with no active model (the startup seed found no server default), ask the server
-    // default once more. A default found here becomes the active model too.
-    const sendModel = await resolveSendModel(activeModel, props.backend);
-    if (sendModel && !activeModel) setActiveModel(sendModel);
+    // default once more. Stage 15.9: an unavailable active model is replaced by the default AND the
+    // prompt is sent with that default (before, the stale model was still sent). The model sent
+    // becomes the active model.
+    const pick = await pickSendModel(activeModel, props.backend);
+    if (pick.unavailable && activeModel) {
+      renderer.commitSystemMessage(
+        `active model ${activeModel.providerID}/${activeModel.modelID} not available — falling back to default`,
+      );
+    }
+    const sendModel = pick.model;
+    if (sendModel && sendModel !== activeModel) setActiveModel(sendModel);
 
     try {
       await props.backend.session.sendPrompt({

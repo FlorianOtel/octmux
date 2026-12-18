@@ -315,8 +315,44 @@ describe("V2Backend.session.create (capture §5 /api/session POST, location body
     const { client, calls } = makeFake({ "session.create": v2Session({ id: "ses_new" }) });
     const backend = new V2Backend(BASE, CWD, client);
     const record = await backend.session.create({ directory: "/work/other" });
-    expect(calls).toEqual([{ method: "session.create", input: { location: { directory: "/work/other" } } }]);
+    // Stage 15.9: the default model is asked for the same directory first. No default here, so no model.
+    expect(calls).toEqual([
+      { method: "model.default", input: { location: { directory: "/work/other" } } },
+      { method: "session.create", input: { location: { directory: "/work/other" } } },
+    ]);
     expect(record?.id).toBe("ses_new");
+  });
+
+  // Stage 15.9: OpenCode 2.6.4 binds a session created without a model, at a directory it has not seen,
+  // to its built-in free model. The server default is therefore sent with the create.
+  test("sends the server default model with the create", async () => {
+    const { client, calls } = makeFake({
+      "model.default": { location: { directory: "/work/other" }, data: { id: "eu.anthropic.claude-opus-5-5", providerID: "amazon-bedrock-eu" } },
+      "session.create": v2Session({ id: "ses_new" }),
+    });
+    const backend = new V2Backend(BASE, CWD, client);
+    await backend.session.create({ directory: "/work/other" });
+    expect(calls[calls.length - 1]).toEqual({
+      method: "session.create",
+      input: { location: { directory: "/work/other" }, model: { providerID: "amazon-bedrock-eu", id: "eu.anthropic.claude-opus-5-5" } },
+    });
+  });
+
+  test("retries a null cold-start default before the create and sends the resolved model", async () => {
+    const { client, calls } = makeFake({ "session.create": v2Session({ id: "ses_new" }) });
+    const answers: unknown[] = [
+      { location: { directory: "/work/other" }, data: null },
+      { location: { directory: "/work/other" }, data: { id: "eu.anthropic.claude-opus-5-5", providerID: "amazon-bedrock-eu" } },
+    ];
+    const model = client.model as unknown as { default: (input: unknown) => Promise<unknown> };
+    model.default = async (input: unknown) => {
+      calls.push({ method: "model.default", input });
+      return answers.shift();
+    };
+    const backend = new V2Backend(BASE, CWD, client);
+    await backend.session.create({ directory: "/work/other" });
+    expect(calls.map((c) => c.method)).toEqual(["model.default", "model.default", "session.create"]);
+    expect((calls[2]!.input as { model?: unknown }).model).toEqual({ providerID: "amazon-bedrock-eu", id: "eu.anthropic.claude-opus-5-5" });
   });
 });
 

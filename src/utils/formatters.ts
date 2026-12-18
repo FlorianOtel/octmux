@@ -221,6 +221,25 @@ export async function resolveSendModel(
 }
 
 /**
+ * Stage 15.9: the model a prompt or command is actually sent with, after the availability check.
+ * An active model that is not in a connected provider is replaced by the server default (the
+ * `unavailable` flag lets the caller print the fallback notice). With no active model, the server
+ * default is used, as in `resolveSendModel`. Before this, the send paths set the fallback as the
+ * active model but still sent the stale, unavailable one, which the server then rejected.
+ */
+export async function pickSendModel(
+  activeModel: { providerID: string; modelID: string } | null,
+  backend: Backend,
+): Promise<{ model: { providerID: string; modelID: string } | null; unavailable: boolean }> {
+  if (activeModel) {
+    const valid = await validateModel(backend, activeModel.providerID, activeModel.modelID);
+    if (valid) return { model: activeModel, unavailable: false };
+    return { model: await getDefaultModel(backend), unavailable: true };
+  }
+  return { model: await getDefaultModel(backend), unavailable: false };
+}
+
+/**
  * Get the default model from the OC server config.
  * Calls backend.getDefaultModelConfig(), reads config.model (e.g. "sohoai/glm-5.1"),
  * and splits on the first "/" to extract providerID/modelID.

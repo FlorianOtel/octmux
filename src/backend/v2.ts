@@ -347,8 +347,15 @@ export class V2Backend implements Backend {
       // --- Creation and forking. Write operations: an error status rejects (see `BackendSession`). ---
 
       // capture §5 `/api/session` POST. The directory goes in `location`, not a flat `directory`.
+      // Stage 15.9: the server default model is sent with the create. Without it, OpenCode 2.6.4 binds a
+      // session created at a directory it has not seen yet to its built-in free model (the same cold-start
+      // gap as `getDefaultModelConfig`), and a provider policy can block that model. No default found:
+      // the create goes out without a model, as before.
       create: async ({ directory }) => {
-        const created = await this.write(() => this.client.session.create({ location: { directory } }));
+        const model = await this.defaultModelRef(directory);
+        const created = await this.write(() =>
+          this.client.session.create({ location: { directory }, ...(model ? { model } : {}) }),
+        );
         return toSessionRecord(created);
       },
 
@@ -649,16 +656,27 @@ export class V2Backend implements Backend {
    * rest. Nothing is logged or kept. Do not change it to pass the response through.
    */
   async getDefaultModelConfig(): Promise<{ data?: { model?: string } }> {
-    // OpenCode 2.6.4 answers the first call for a directory it has not seen with `data: null`, and the
-    // next call returns the resolved default. Repeat the null answer a few times before giving up.
-    let outcome = await attempt(() => this.client.model.default({ location: { directory: this.cwd } }));
-    for (let retry = 0; retry < DEFAULT_MODEL_NULL_RETRIES && outcome.ok && outcome.value.data === null; retry++) {
-      await new Promise((resolve) => setTimeout(resolve, DEFAULT_MODEL_NULL_RETRY_DELAY_MS));
-      outcome = await attempt(() => this.client.model.default({ location: { directory: this.cwd } }));
-    }
-    if (!outcome.ok || outcome.value.data === null) return {};
-    const { providerID, id } = outcome.value.data;
+    const ref = await this.defaultModelRef(this.cwd);
+    if (!ref) return {};
+    const { providerID, id } = ref;
     return { data: { model: `${providerID}/${id}` } };
+  }
+
+  /**
+   * The server default model for `directory` as a `Model.Ref` (`{ providerID, id }`), or undefined.
+   * OpenCode 2.6.4 answers the first call for a directory it has not seen with `data: null`, and the
+   * next call returns the resolved default, so a null answer is repeated a few times before giving up.
+   * An error status is not repeated. SECURITY: only the two IDs leave this method (see above).
+   */
+  private async defaultModelRef(directory: string): Promise<{ providerID: string; id: string } | undefined> {
+    let outcome = await attempt(() => this.client.model.default({ location: { directory } }));
+    for (let retry = 0; retry < DEFAULT_MODEL_NULL_RETRIES && outcome.ok && outcome.value?.data === null; retry++) {
+      await new Promise((resolve) => setTimeout(resolve, DEFAULT_MODEL_NULL_RETRY_DELAY_MS));
+      outcome = await attempt(() => this.client.model.default({ location: { directory } }));
+    }
+    const data = outcome.ok ? outcome.value?.data : undefined;
+    if (!data) return undefined;
+    return { providerID: data.providerID, id: data.id };
   }
 
   /**
