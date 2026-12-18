@@ -14,7 +14,9 @@
  *     "active": true | false,               // false once the run has ended
  *     "updatedAt": <epoch ms of this write>,
  *     "parserWarnings": [{ "code": "...", "message": "..." }],   // optional
- *     "outcome": "pass" | "fix-loop" | "block" | "abandoned"      // optional, on the final write
+ *     "outcome": "pass" | "fix-loop" | "block" | "abandoned",     // optional, on the final write
+ *     "startedAt": <epoch ms of the run start>,                  // optional (Stage 15.15)
+ *     "workers": [ WorkerInfo, ... ]                              // optional (Stage 15.15), see parseWorker
  *   } }
  *
  * - Transport is oconona's choice: `PATCH /api/session/{id}` over HTTP, or `ctx.session.update` inside
@@ -33,7 +35,7 @@
  *   fields and newer `version` values are tolerated.
  */
 
-import type { OrchestraState } from "./types.ts";
+import type { OrchestraState, WorkerInfo } from "./types.ts";
 
 /** The metadata key oconona writes. */
 export const ORCHESTRA_METADATA_KEY = "orchestra";
@@ -73,6 +75,9 @@ export function parseOrchestraMetadata(
         .map((w) => ({ code: w.code as string, message: w.message as string }))
     : [];
   const fallbackTitle = entry.mode === "duo" ? "orchestra light - duo" : "orchestra full - brain";
+  const workers = Array.isArray(entry.workers)
+    ? entry.workers.map(parseWorker).filter((w): w is WorkerInfo => w !== null)
+    : undefined;
 
   return {
     active: entry.active,
@@ -81,5 +86,65 @@ export function parseOrchestraMetadata(
     parserWarnings,
     ...(model ? { model } : {}),
     ...(typeof entry.outcome === "string" && entry.outcome !== "" ? { outcome: entry.outcome } : {}),
+    ...(isFiniteNumber(entry.startedAt) ? { startedAt: entry.startedAt } : {}),
+    ...(workers !== undefined ? { workers } : {}),
+  };
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/** A count or amount: a finite number of 0 or more, otherwise 0. */
+function nonNegative(value: unknown): number {
+  return isFiniteNumber(value) && value >= 0 ? value : 0;
+}
+
+const WORKER_STATES: ReadonlyArray<WorkerInfo["state"]> = ["running", "completed", "failed"];
+
+/**
+ * Parses one entry of `metadata.orchestra.workers`, or `null` when the entry is malformed. An entry is malformed
+ * when it is not an object, or when its `sessionID` is not a non-empty string, its `state` is not one of
+ * running/completed/failed, or its `startedAt` is not a finite number. Such an entry is dropped, and the rest of
+ * the list is kept. Every other field is defaulted rather than rejected: a missing `agent` reads as "", a missing
+ * or malformed token or cost count as 0, a missing `model` as null, and `endedAt` as null.
+ * `tokens.total` falls back to the sum of the four parts when absent.
+ */
+function parseWorker(value: unknown): WorkerInfo | null {
+  if (!isRecord(value)) return null;
+  const sessionID = value.sessionID;
+  if (typeof sessionID !== "string" || sessionID === "") return null;
+  const state = value.state;
+  if (!WORKER_STATES.includes(state as WorkerInfo["state"])) return null;
+  if (!isFiniteNumber(value.startedAt)) return null;
+
+  const t = isRecord(value.tokens) ? value.tokens : {};
+  const input = nonNegative(t.input);
+  const output = nonNegative(t.output);
+  const cacheRead = nonNegative(t.cacheRead);
+  const cacheWrite = nonNegative(t.cacheWrite);
+  const total = isFiniteNumber(t.total) && t.total >= 0 ? t.total : input + output + cacheRead + cacheWrite;
+
+  const model =
+    isRecord(value.model) && typeof value.model.providerID === "string" && typeof value.model.id === "string"
+      ? { providerID: value.model.providerID, id: value.model.id }
+      : null;
+  const activity = typeof value.activity === "string" && value.activity.trim() !== "" ? value.activity.trim() : undefined;
+  const context = isRecord(value.context) && isFiniteNumber(value.context.used) && value.context.used >= 0
+    ? { used: value.context.used }
+    : undefined;
+
+  return {
+    sessionID,
+    parentID: typeof value.parentID === "string" ? value.parentID : "",
+    agent: typeof value.agent === "string" ? value.agent : "",
+    model,
+    tokens: { input, output, cacheRead, cacheWrite, total },
+    cost: nonNegative(value.cost),
+    startedAt: value.startedAt,
+    endedAt: isFiniteNumber(value.endedAt) ? value.endedAt : null,
+    state: state as WorkerInfo["state"],
+    ...(activity !== undefined ? { activity } : {}),
+    ...(context !== undefined ? { context } : {}),
   };
 }

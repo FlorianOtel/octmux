@@ -1,5 +1,5 @@
 import { Text, Box } from "ink";
-import { formatTokens, contextLabel } from "../utils/formatters.ts";
+import { formatTokens, contextLabel, formatOrchestraRowDetail, type OrchestraRowFields } from "../utils/formatters.ts";
 import type { OrchestraBadge } from "../orchestra-watch.ts";
 import type { RagnartBadge } from "../ragnart-watch.ts";
 import type { PlainSubagentRow } from "../subagent-rows.ts";
@@ -53,6 +53,56 @@ function subagentRow(
       {descText ? <Text color="#d3869b">{" " + descText}</Text> : null}
     </Text>
   );
+}
+
+/** Most orchestra rows drawn under the status line (the main row counts as one). The rest show as "+N more". */
+const ORCHESTRA_ROW_CAP = 5;
+
+/**
+ * One orchestra row (Stage 15.15, B3): spinner, role padded to 16, then the dim detail text
+ * `<provider/model> · <activity> · ctx … · <elapsed> · <tokens> tok` (see `formatOrchestraRowDetail`).
+ */
+function orchestraRow(key: string, role: string, spinnerActive: boolean, spinnerFrame: number, fields: OrchestraRowFields, now: number) {
+  const spinnerGlyph = SPINNER_GLYPHS[spinnerActive ? spinnerFrame % 4 : 0];
+  return (
+    <Text key={key}>
+      <Text color={ACTIVE_GREEN}>{spinnerGlyph} </Text>
+      <Text color="#d3869b">{role.padEnd(16) + " "}</Text>
+      <Text dimColor>{formatOrchestraRowDetail(fields, now)}</Text>
+    </Text>
+  );
+}
+
+/**
+ * The orchestra rows of a badge, in order: the main row (role "main", the harness session), then the running workers.
+ * The main row's context figures come from the status line's token usage. Each worker's context comes from its own
+ * figures (`used`, `limit`), and its cost is never shown.
+ */
+function buildOrchestraRows(
+  badge: NonNullable<OrchestraBadge>,
+  tokenUsage: { used: number; contextWindow: number } | null,
+  spinnerFrame: number,
+  now: number,
+) {
+  const mainRow = orchestraRow("main", "main", isRecentlyActive(badge.lastActivityAt), spinnerFrame, {
+    model: badge.model ?? null,
+    activity: badge.main.activity,
+    used: tokenUsage?.used,
+    limit: tokenUsage?.contextWindow,
+    startedAt: badge.main.startedAt,
+    tokens: badge.main.tokens,
+  }, now);
+  const workerRows = badge.workers.map((worker) =>
+    orchestraRow(worker.sessionID, worker.role, isRecentlyActive(worker.lastActivityAt), spinnerFrame, {
+      model: worker.model,
+      activity: worker.activity,
+      used: worker.used,
+      limit: worker.limit,
+      startedAt: worker.startedAt,
+      tokens: worker.tokens,
+    }, now),
+  );
+  return [mainRow, ...workerRows];
 }
 
 /**
@@ -118,6 +168,8 @@ export function StatusLine({
     sseHealthBadge = <Text color="yellow"> | SSE silent</Text>;
   }
 
+  const orchestraRowList = orchestraBadge ? buildOrchestraRows(orchestraBadge, tokenUsage, spinnerFrame, Date.now()) : [];
+
   // Full status line with downward-stacked orchestra rows
 return (
      <Box flexDirection="column">
@@ -138,26 +190,10 @@ return (
         {isCompacting && <Text color="yellow"> · compacting…</Text>}
       </Text>
 
-      {/* Mode row (only when orchestraBadge is not null) */}
-      {orchestraBadge && (() => {
-        const brainIsActive = isRecentlyActive(orchestraBadge.lastActivityAt);
-        const modeText = `${orchestraBadge.mode}${orchestraBadge.parentModelLabel ? " " + orchestraBadge.parentModelLabel : ""}`;
-        const spinnerGlyph = SPINNER_GLYPHS[brainIsActive ? spinnerFrame % 4 : 0];
-
-        return (
-          <Text>
-            <Text color={ACTIVE_GREEN}>{spinnerGlyph} </Text>
-            <Text color="#d3869b">{modeText}</Text>
-          </Text>
-        );
-      })()}
-
-      {/* Subagent rows (max 5, oldest first) */}
-      {orchestraBadge && orchestraBadge.subagents.slice(0, 5).map((subagent) => subagentRow(subagent, spinnerFrame))}
-
-      {/* Overflow row */}
-      {orchestraBadge && orchestraBadge.subagents.length > 5 && (
-        <Text color="#d3869b" dimColor>{`+${orchestraBadge.subagents.length - 5} more`}</Text>
+      {/* Orchestra rows (Stage 15.15): the main row, then the running workers. Capped at five, then "+N more". */}
+      {orchestraRowList.slice(0, ORCHESTRA_ROW_CAP)}
+      {orchestraRowList.length > ORCHESTRA_ROW_CAP && (
+        <Text color="#d3869b" dimColor>{`+${orchestraRowList.length - ORCHESTRA_ROW_CAP} more`}</Text>
       )}
 
       {/* Plain subagent rows (Stage 15.11): no orchestra badge, so the same rows without the mode row */}

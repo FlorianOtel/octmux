@@ -1079,6 +1079,7 @@ describe("V2Backend.getOrchestraState (orchestra badge over the API, session met
         metadata: { orchestra: active },
         model: { id: "glm-5.3-flash", providerID: "sohoai", variant: "default" },
       }),
+      "message.list": { data: [], cursor: { next: null } },
     });
     const backend = new V2Backend(BASE, CWD, client);
     expect(await backend.getOrchestraState("ses_a")).toEqual({
@@ -1088,7 +1089,42 @@ describe("V2Backend.getOrchestraState (orchestra badge over the API, session met
       parserWarnings: [],
       model: { providerID: "sohoai", id: "glm-5.3-flash" },
     });
-    expect(calls).toEqual([{ method: "session.get", input: { sessionID: "ses_a" } }]);
+    expect(calls).toEqual([
+      { method: "session.get", input: { sessionID: "ses_a" } },
+      { method: "message.list", input: { sessionID: "ses_a", type: "assistant", order: "desc", limit: 1 } },
+    ]);
+  });
+
+  // Stage 15.15 (B2): an active run also carries the harness's cumulative tokens, its startedAt and its newest
+  // assistant's last tool step (name and input). A finished run reads none of these.
+  test("an active run adds startedAt, the cumulative tokens and the latest tool step", async () => {
+    const { client } = makeFake({
+      "session.get": v2Session({
+        id: "ses_a",
+        metadata: { orchestra: { ...active, startedAt: 1_700_000_000_000 } },
+        tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 30, write: 4 } },
+      }),
+      "message.list": {
+        data: [
+          {
+            type: "assistant",
+            id: "msg_1",
+            content: [
+              { type: "text", text: "working" },
+              { type: "tool", id: "call_1", name: "read", state: { status: "completed", input: { filePath: "/x/oc-db.py" } } },
+            ],
+          },
+        ],
+        cursor: { next: null },
+      },
+    });
+    const state = await new V2Backend(BASE, CWD, client).getOrchestraState("ses_a");
+    expect(state).toMatchObject({
+      active: true,
+      startedAt: 1_700_000_000_000,
+      tokens: 154,
+      latestTool: { name: "read", input: { filePath: "/x/oc-db.py" } },
+    });
   });
 
   test("a child session never yields a badge: it carries a stale copy of its parent's metadata", async () => {

@@ -1,7 +1,7 @@
 /**
  * Plain subagent rows (Stage 15.11): one row per running subagent child, shown under the status line whether or not
- * the session has an orchestra badge. The orchestra badge keeps its own list (`OrchestraWatcher`, `badge.subagents`),
- * which is shown only for an orchestra run. These rows are fed by the same `subagent-*` events from the translator.
+ * the session has an orchestra badge. The orchestra badge's rows come from `metadata.orchestra.workers` (`OrchestraWatcher`,
+ * `badge.workers`, Stage 15.15), and are shown only for an orchestra run. This module does not depend on the watcher.
  *
  * Pure functions. Each returns the same array reference when nothing changes, so a React state setter bails out.
  */

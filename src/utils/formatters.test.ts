@@ -2,7 +2,17 @@ import { test, expect, describe, afterAll } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deriveProjectName, abandonHint, formatRunEnded, resolveSendModel, pickSendModel } from "./formatters.ts";
+import {
+  deriveProjectName,
+  abandonHint,
+  formatRunEnded,
+  resolveSendModel,
+  pickSendModel,
+  prettyModelName,
+  formatElapsedHuman,
+  formatTokensCompact,
+  formatOrchestraRowDetail,
+} from "./formatters.ts";
 import type { OrchestraBadge } from "../orchestra-watch.ts";
 import type { Backend } from "../backend/types.ts";
 
@@ -81,7 +91,8 @@ describe("abandonHint", () => {
     mode,
     title: "fixture",
     lastActivityAt: 0,
-    subagents: [],
+    main: {},
+    workers: [],
   });
 
   test("returns empty string when no orchestra run is active", () => {
@@ -94,6 +105,126 @@ describe("abandonHint", () => {
 
   test("duo badge names /duo-abandon", () => {
     expect(abandonHint(badgeFor("duo"))).toBe(" — run /duo-abandon to clean up the session");
+  });
+});
+
+// ─── Stage 15.15 (B3): orchestra row formatters ───
+
+describe("prettyModelName (Stage 15.15 additions)", () => {
+  test("the 5.x orchestra IDs get their short names", () => {
+    expect(prettyModelName("claude-opus-5-5")).toBe("Opus 5.5");
+    expect(prettyModelName("claude-sonnet-5-5")).toBe("Sonnet 5.5");
+    expect(prettyModelName("claude-haiku-5-5")).toBe("Haiku 5.5");
+    expect(prettyModelName("claude-opus-5")).toBe("Opus 5");
+    expect(prettyModelName("claude-sonnet-5")).toBe("Sonnet 5");
+    expect(prettyModelName("claude-fable-5-1")).toBe("Fable 5.1");
+  });
+
+  test("a regional or global inference-profile prefix names the same model", () => {
+    expect(prettyModelName("eu.claude-opus-5-5")).toBe("Opus 5.5");
+    expect(prettyModelName("us.claude-sonnet-5-5")).toBe("Sonnet 5.5");
+    expect(prettyModelName("global.claude-haiku-5-5")).toBe("Haiku 5.5");
+  });
+
+  test("the existing entries are unchanged, and an unknown ID is returned as-is", () => {
+    expect(prettyModelName("claude-sonnet-4-6")).toBe("Sonnet 4.6");
+    expect(prettyModelName("claude-fable-5")).toBe("Fable 5");
+    expect(prettyModelName("glm-5.3-flash")).toBe("glm-5.3-flash");
+  });
+});
+
+describe("prettyModelName (Bedrock IDs: regional prefix, vendor segment, version suffix)", () => {
+  test("eu. with the anthropic. vendor segment renders the short name", () => {
+    expect(prettyModelName("eu.anthropic.claude-opus-5-5")).toBe("Opus 5.5");
+    expect(prettyModelName("eu.anthropic.claude-haiku-5-5")).toBe("Haiku 5.5");
+    expect(prettyModelName("eu.anthropic.claude-sonnet-5-5")).toBe("Sonnet 5.5");
+  });
+
+  test("us., global. and apac. prefixes with the vendor segment", () => {
+    expect(prettyModelName("us.anthropic.claude-sonnet-5-5")).toBe("Sonnet 5.5");
+    expect(prettyModelName("global.anthropic.claude-opus-5-5")).toBe("Opus 5.5");
+    expect(prettyModelName("apac.anthropic.claude-haiku-5-5")).toBe("Haiku 5.5");
+  });
+
+  test("a plain anthropic. vendor segment without a region", () => {
+    expect(prettyModelName("anthropic.claude-opus-5-5")).toBe("Opus 5.5");
+    expect(prettyModelName("anthropic.claude-sonnet-4-6")).toBe("Sonnet 4.6");
+  });
+
+  test("a trailing Bedrock version suffix (-v1:0 or :0) is dropped before lookup", () => {
+    expect(prettyModelName("eu.anthropic.claude-opus-5-5-v1:0")).toBe("Opus 5.5");
+    expect(prettyModelName("global.anthropic.claude-haiku-5-5-v1:0")).toBe("Haiku 5.5");
+    expect(prettyModelName("claude-sonnet-5-5:0")).toBe("Sonnet 5.5");
+  });
+
+  test("an unknown Bedrock ID still falls back to the input as-is", () => {
+    expect(prettyModelName("eu.anthropic.claude-unknown-9-9")).toBe("eu.anthropic.claude-unknown-9-9");
+  });
+});
+
+describe("formatElapsedHuman", () => {
+  test("seconds under a minute, minutes and seconds under an hour, hours and minutes from an hour on", () => {
+    expect(formatElapsedHuman(45_000)).toBe("45s");
+    expect(formatElapsedHuman(589_000)).toBe("9m 49s");
+    expect(formatElapsedHuman(9 * 60_000 + 5_000)).toBe("9m 05s");
+    expect(formatElapsedHuman(3_900_000)).toBe("1h 05m");
+  });
+
+  test("zero and negative input read as 0s", () => {
+    expect(formatElapsedHuman(0)).toBe("0s");
+    expect(formatElapsedHuman(-500)).toBe("0s");
+  });
+});
+
+describe("formatTokensCompact", () => {
+  test("lower-case, one decimal for thousands and millions, integers below 1000", () => {
+    expect(formatTokensCompact(950)).toBe("950");
+    expect(formatTokensCompact(206_000)).toBe("206.0k");
+    expect(formatTokensCompact(1_800_000)).toBe("1.8m");
+    expect(formatTokensCompact(1_234)).toBe("1.2k");
+  });
+
+  test("a value that would round up to 1000.0k reads as millions", () => {
+    expect(formatTokensCompact(999_960)).toBe("1.0m");
+  });
+});
+
+describe("formatOrchestraRowDetail", () => {
+  const NOW = 1_800_000_000_000;
+
+  test("all parts, in the final order, joined with ' · '", () => {
+    expect(
+      formatOrchestraRowDetail(
+        {
+          model: { providerID: "amazon-bedrock-eu", id: "claude-sonnet-5-5" },
+          activity: "Reading oc-db.py script",
+          used: 88_000,
+          limit: 1_000_000,
+          startedAt: NOW - 589_000,
+          tokens: 206_000,
+        },
+        NOW,
+      ),
+    ).toBe("amazon-bedrock-eu/Sonnet 5.5 · Reading oc-db.py script · ctx 88K/1M (9%) · 9m 49s · 206.0k tok");
+  });
+
+  test("a missing part is left out cleanly, with no dangling separator", () => {
+    expect(formatOrchestraRowDetail({ model: null }, NOW)).toBe("Working…");
+    expect(formatOrchestraRowDetail({ activity: "   ", startedAt: NOW - 45_000 }, NOW)).toBe("Working… · 45s");
+    expect(formatOrchestraRowDetail({ used: 500 }, NOW)).toBe("Working… · ctx 500");
+    expect(formatOrchestraRowDetail({ used: 500, limit: 0 }, NOW)).toBe("Working… · ctx 500");
+  });
+
+  test("a worker with no tokens yet still shows its ctx when the limit is known", () => {
+    expect(formatOrchestraRowDetail({ limit: 1_000_000 }, NOW)).toBe("Working… · ctx 0/1M (0%)");
+    expect(formatOrchestraRowDetail({ used: 0, limit: 1_000_000, tokens: 0 }, NOW)).toBe(
+      "Working… · ctx 0/1M (0%) · 0 tok",
+    );
+  });
+
+  test("the percentage is rounded, and a usage above the window reads above 100%", () => {
+    expect(formatOrchestraRowDetail({ used: 130_700, limit: 1_000_000 }, NOW)).toBe("Working… · ctx 130.7K/1M (13%)");
+    expect(formatOrchestraRowDetail({ used: 1_500_000, limit: 1_000_000 }, NOW)).toBe("Working… · ctx 1.5M/1M (150%)");
   });
 });
 

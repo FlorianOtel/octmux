@@ -59,10 +59,10 @@ export const CHILD_STALL_THRESHOLD_MS = 180_000;
 export type FetchMessagesV2 = (sessionID: string) => Promise<SessionMessageInfo[] | undefined>;
 
 /**
- * Fetches a session's direct child sessions. Only `id` is read. Resolves `undefined` on an error status.
- * `V2Backend.fetchChildren` satisfies this.
+ * Reads the running cost of a session and all its descendants (`RunningCostWalk.total` in src/backend/v2-cost.ts).
+ * Resolves `undefined` when no reading is available.
  */
-export type FetchChildrenV2 = (sessionID: string) => Promise<Array<{ id: string }> | undefined>;
+export type FetchRunningCostV2 = (sessionID: string) => Promise<number | undefined>;
 
 // ─── Derived SDK types ───
 
@@ -717,21 +717,21 @@ export function addAssistantCostV2(total: number, messages: SessionMessageInfo[]
 }
 
 /**
- * Token usage plus the running cost of the session and its direct children. The v2 counterpart of
- * v1's `queryTokenUsage`, with the same rules:
+ * Token usage plus the running cost of the session and all its descendants (Stage 15.15, B5).
  *
- * - No post-boundary usage gives `null`, and the cost roll-up is skipped.
- * - The parent's assistant costs come first, then each direct child's, one level deep (P3, capture §4.9).
- * - A child whose messages cannot be fetched is skipped. A children listing that fails leaves the parent's
- *   cost on its own. Only the child-level failures are swallowed here, as in v1.
+ * - No post-boundary usage gives `null`, and the cost is not read.
+ * - The running cost comes from `fetchRunningCost` (`RunningCostWalk.total` in production): the session's own
+ *   cost plus every descendant's, including background workers that never showed as a tool-call row.
+ * - When that read yields `undefined` (a failure with no earlier total), the session's own assistant costs stand
+ *   in. Such a figure leaves out the children, and it is used only until a walk succeeds.
  *
- * @param fetchMessages Fetches a session's message list.
- * @param fetchChildren Fetches a session's direct children.
- * @param sessionID     The session to report on.
+ * @param fetchMessages    Fetches a session's message list.
+ * @param fetchRunningCost Reads the running cost of a session and its descendants.
+ * @param sessionID        The session to report on.
  */
 export async function queryTokenUsageV2(
   fetchMessages: FetchMessagesV2,
-  fetchChildren: FetchChildrenV2,
+  fetchRunningCost: FetchRunningCostV2,
   sessionID: string,
 ): Promise<TokenUsageSummary | null> {
   const messages = (await fetchMessages(sessionID)) ?? [];
@@ -739,20 +739,12 @@ export async function queryTokenUsageV2(
   const result = pickPostCompactionAssistantTokenUsageV2(messages);
   if (!result) return null;
 
-  // Sum parent assistant messages, then child sessions (one level deep).
   let runningCost = addAssistantCostV2(0, messages);
   try {
-    const children = (await fetchChildren(sessionID)) ?? [];
-    for (const child of children) {
-      try {
-        const childMessages = (await fetchMessages(child.id)) ?? [];
-        runningCost = addAssistantCostV2(runningCost, childMessages);
-      } catch {
-        // Silently skip failed child session fetches, as v1 does.
-      }
-    }
+    const walked = await fetchRunningCost(sessionID);
+    if (walked !== undefined) runningCost = walked;
   } catch {
-    // Silently skip if the children endpoint is unavailable, as v1 does.
+    // A failed walk keeps the session's own cost, as the other reads here do.
   }
 
   return { used: result.used, providerID: result.providerID, modelID: result.modelID, runningCost };

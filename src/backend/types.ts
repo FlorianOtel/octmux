@@ -236,7 +236,8 @@ export type LatestAssistantActivity =
 
 /**
  * Token usage for the status line. `used` is the context size of the newest post-summary
- * assistant message. `runningCost` is the cost summed over the session and its direct children.
+ * assistant message. `runningCost` is the session's own cost plus the cost of every descendant session
+ * (children, grandchildren, background workers), from the server's `cost` field (Stage 15.15, B5).
  * `providerID` and `modelID` are those of the same message.
  */
 export type TokenUsageSummary = {
@@ -421,8 +422,31 @@ export interface Backend {
 }
 
 /**
+ * One worker of an orchestra run, as oconona publishes it in `metadata.orchestra.workers` (Stage 15.15, B1).
+ * The list holds every descendant of the harness session, finished ones included. Only `state === "running"`
+ * entries are shown. `activity` and `context` are set on running workers only.
+ */
+export type WorkerInfo = {
+  sessionID: string;
+  /** The session that dispatched the worker. Not necessarily the harness (a grandchild has another parent). */
+  parentID: string;
+  /** The agent (role) name, e.g. "planner". */
+  agent: string;
+  model: { providerID: string; id: string } | null;
+  tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+  cost: number;
+  startedAt: number;
+  endedAt: number | null;
+  state: "running" | "completed" | "failed";
+  /** Current activity text (e.g. "Reading oc-db.py script"), from oconona. */
+  activity?: string;
+  /** Current context usage: input plus cache tokens of the worker's latest assistant message. */
+  context?: { used: number };
+};
+
+/**
  * Protocol-neutral orchestra run state, the input of the status-line badge (src/orchestra-watch.ts).
- * Subagent rows are not part of it: they come from the event stream (`subagent-*` ReplEvents).
+ * Worker rows come from `workers` (oconona's `metadata.orchestra.workers`), not from the event stream.
  */
 export type OrchestraState = {
   /** True while the run is in flight. The badge is shown only then. */
@@ -436,4 +460,12 @@ export type OrchestraState = {
   model?: { providerID: string; id: string };
   /** How a finished run ended ("pass", "fix-loop", "block", "abandoned"), when the backend reports it. */
   outcome?: string;
+  /** Epoch ms when the run started (`metadata.orchestra.startedAt`). Drives the main row's elapsed time. */
+  startedAt?: number;
+  /** The run's workers (all descendants, see WorkerInfo). Absent when oconona does not publish the list. */
+  workers?: WorkerInfo[];
+  /** Cumulative tokens of the harness session (input + output + cache read + cache write). Set by V2Backend while active. */
+  tokens?: number;
+  /** The newest assistant message's last tool item, for the main row's activity. Set by V2Backend while active. */
+  latestTool?: { name: string; input: Record<string, unknown> };
 };

@@ -284,8 +284,105 @@ export function prettyModelName(modelID: string): string {
     "claude-haiku-4-5-20241001": "Haiku 4.5",
     "claude-opus-4-7-20250219": "Opus 4.7",
     "claude-fable-5": "Fable 5",
+    // Stage 15.15: the 5.x IDs the orchestra tiers use (added, no entry above changed).
+    "claude-opus-5-5": "Opus 5.5",
+    "claude-sonnet-5-5": "Sonnet 5.5",
+    "claude-haiku-5-5": "Haiku 5.5",
+    "claude-opus-5": "Opus 5",
+    "claude-sonnet-5": "Sonnet 5",
+    "claude-opus-5.5": "Opus 5.5",
+    "claude-fable-5-1": "Fable 5.1",
+    "claude-sonnet-4-5-20250929": "Sonnet 4.5",
   };
-  return mapping[modelID] ?? modelID;
+  const bare = bareModelID(modelID);
+  return mapping[modelID] ?? mapping[bare] ?? modelID;
+}
+
+/**
+ * The model ID without what does not name the model: a regional or global inference-profile prefix ("eu.", "us.",
+ * "global.", "apac."), the "anthropic." vendor segment, and a Bedrock version suffix ("-v1:0", or a bare ":0").
+ * "eu.anthropic.claude-opus-5-5" → "claude-opus-5-5"; "claude-sonnet-4-6" is unchanged.
+ */
+function bareModelID(modelID: string): string {
+  return modelID
+    .replace(/^(eu|us|global|apac)\./, "")
+    .replace(/^anthropic\./, "")
+    .replace(/-v\d+:\d+$/, "")
+    .replace(/:\d+$/, "");
+}
+
+/**
+ * Elapsed time for a worker or main row, humanised: "45s", "9m 49s", "1h 05m". Negative input reads as 0.
+ * Under an hour the seconds show, and from an hour on they do not.
+ */
+export function formatElapsedHuman(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  if (totalSeconds < 3600) {
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+  }
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+}
+
+/**
+ * Token count for a worker or main row, compact and lower-case: "950", "206.0k", "1.8m". One decimal for thousands
+ * and millions. Unlike `formatTokens` (the context figure), this keeps the decimal on whole numbers.
+ */
+export function formatTokensCompact(n: number): string {
+  const value = Math.max(0, n);
+  if (value >= 999_950) return `${(value / 1_000_000).toFixed(1)}m`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(Math.round(value));
+}
+
+/** The fields of one orchestra row (main or worker) that its detail text shows. */
+export type OrchestraRowFields = {
+  /** The row's model. Shown as "providerID/Pretty Name"; omitted when absent. */
+  model?: { providerID: string; id: string } | null;
+  /** Current activity text. "Working…" when absent or blank. */
+  activity?: string;
+  /** Context tokens in use. Omitted when absent. */
+  used?: number;
+  /** Context window of the model. With `used` and a positive limit, the row shows the percentage. */
+  limit?: number;
+  /** Epoch ms when the row's run started. The elapsed time is `now - startedAt`. */
+  startedAt?: number;
+  /** Cumulative tokens (input + output + cache read + cache write). Omitted when absent. */
+  tokens?: number;
+};
+
+/**
+ * The detail text of one orchestra row, after the spinner and the padded role (Stage 15.15, B3):
+ * `<providerID>/<model> · <activity> · ctx <used>/<limit> (<pct>%) · <elapsed> · <tokens> tok`.
+ * A missing part is left out with its separator, so no dangling " · " appears. Cost is never shown.
+ */
+export function formatOrchestraRowDetail(fields: OrchestraRowFields, now: number): string {
+  const parts: string[] = [];
+  if (fields.model) parts.push(`${fields.model.providerID}/${prettyModelName(fields.model.id)}`);
+  parts.push(fields.activity?.trim() ? fields.activity.trim() : "Working…");
+  // The ctx segment is always shown when the limit is known: a worker with no tokens yet reads "ctx 0/1M (0%)".
+  if (fields.limit !== undefined && fields.limit > 0) {
+    const used = fields.used ?? 0;
+    const pct = Math.round((used / fields.limit) * 100);
+    parts.push(`ctx ${formatTokens(used)}/${formatTokens(fields.limit)} (${pct}%)`);
+  } else if (fields.used !== undefined) {
+    parts.push(`ctx ${formatTokens(fields.used)}`);
+  }
+  if (fields.startedAt !== undefined) parts.push(formatElapsedHuman(now - fields.startedAt));
+  if (fields.tokens !== undefined) parts.push(`${formatTokensCompact(fields.tokens)} tok`);
+  return parts.join(" · ");
+}
+
+/**
+ * One orchestra row as plain text: `<spinner> <role padded to 16> <detail>`. The status line draws the same
+ * parts in colour; this is the exact text, for tests and for any plain-text consumer.
+ */
+export function orchestraRowText(spinner: string, role: string, detail: string): string {
+  return `${spinner} ${role.padEnd(16)} ${detail}`;
 }
 
 /**

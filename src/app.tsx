@@ -836,7 +836,7 @@ export function App(props: AppProps) {
           setIsGenerating(false);
           // Clear any orphaned orchestra subagent rows that may have been left open if the
           // brain session errored mid-pipeline (e.g. provider timeout during Phase 2).
-          // notifyAllSubagentsEnded is a safe no-op when badge.subagents is empty.
+          // notifyAllSubagentsEnded is inert since Stage 15.15: the badge's rows follow the run state, not this call.
           // Plain rows are not cleared: a background child can outlive this error (Stage 15.12).
           watcherRef.current?.notifyAllSubagentsEnded();
         }
@@ -966,8 +966,8 @@ export function App(props: AppProps) {
             renderer.commitSystemMessage("▶ Question rejected externally");
           }
         }
-        // Orchestra badge rows follow the tool call's events (`subagent-detected`, `subagent-ended`). A plain row does not:
-        // `subagent-ended` comes with the call's result, which is at once for a background child (Stage 15.12).
+        // Since Stage 15.15 the orchestra badge rows come from `metadata.orchestra.workers` (OrchestraWatcher), and these
+        // notify calls are inert. The plain rows (Stage 15.11/15.12) are driven by the job events, not by the tool call.
         else if (ev.kind === "subagent-detected") {
           watcherRef.current?.notifySubagentStarted(ev.sessionID, ev.agent, ev.model, ev.description);
         }

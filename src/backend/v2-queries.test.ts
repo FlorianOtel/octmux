@@ -676,74 +676,48 @@ describe("addAssistantCostV2", () => {
 // ─── queryTokenUsageV2 (fake fetchers) ───
 
 describe("queryTokenUsageV2", () => {
-  // No post-boundary usage gives null, and the children are not fetched at all (as v1 skips the roll-up).
-  test("null when there is no post-boundary usage, and children are not listed", async () => {
-    let childrenListed = false;
+  // No post-boundary usage gives null, and the running cost is not read at all.
+  test("null when there is no post-boundary usage, and the running cost is not read", async () => {
+    let walked = false;
     const result = await queryTokenUsageV2(
       async () => [compactionCompleted("cmp_1", "S")],
       async () => {
-        childrenListed = true;
-        return [];
+        walked = true;
+        return 0;
       },
       "ses_parent",
     );
     expect(result).toBeNull();
-    expect(childrenListed).toBe(false);
+    expect(walked).toBe(false);
   });
 
-  // Capture §4.9 and P3: child costs roll into the parent's running cost, one level deep.
-  test("the running cost sums the parent's assistant costs and each child's", async () => {
+  // Stage 15.15 (B5): the running cost is the walk's total (the session plus every descendant).
+  test("the running cost is the total read from the walk", async () => {
     const parent = [assistant("ast_p", [text("p")], { cost: 0.5, tokens: usage(900) })];
-    const child = [assistant("ast_c", [text("c")], { cost: 0.25, tokens: usage(7296) })];
     const result = await queryTokenUsageV2(
-      async (id) => (id === "ses_parent" ? parent : child),
-      async () => [{ id: "ses_child" }],
+      async () => parent,
+      async (id) => (id === "ses_parent" ? 1.875 : undefined),
       "ses_parent",
     );
-    expect(result).toEqual({ used: 900, providerID: MODEL.providerID, modelID: MODEL.id, runningCost: 0.75 });
+    expect(result).toEqual({ used: 900, providerID: MODEL.providerID, modelID: MODEL.id, runningCost: 1.875 });
   });
 
-  test("a child whose messages cannot be fetched is skipped, and the other child still counts", async () => {
+  // Without a walked total, the session's own assistant costs stand in until a walk succeeds.
+  test("with no walked total, the session's own assistant costs stand in", async () => {
     const parent = [assistant("ast_p", [text("p")], { cost: 0.5, tokens: usage(900) })];
-    const goodChild = [assistant("ast_g", [text("g")], { cost: 0.125, tokens: usage(1) })];
-    const result = await queryTokenUsageV2(
-      async (id) => {
-        if (id === "ses_parent") return parent;
-        if (id === "ses_bad") throw new Error("child fetch failed");
-        return goodChild;
-      },
-      async () => [{ id: "ses_bad" }, { id: "ses_good" }],
-      "ses_parent",
-    );
-    expect(result?.runningCost).toBe(0.625);
-  });
-
-  test("a child fetch that resolves undefined adds nothing", async () => {
-    const parent = [assistant("ast_p", [text("p")], { cost: 0.5, tokens: usage(900) })];
-    const result = await queryTokenUsageV2(
-      async (id) => (id === "ses_parent" ? parent : undefined),
-      async () => [{ id: "ses_child" }],
-      "ses_parent",
-    );
+    const result = await queryTokenUsageV2(async () => parent, async () => undefined, "ses_parent");
     expect(result?.runningCost).toBe(0.5);
   });
 
-  // The children endpoint failing leaves the parent's cost on its own.
-  test("a children listing that throws leaves the parent cost on its own", async () => {
+  test("a walk that throws leaves the session's own assistant costs in place", async () => {
     const parent = [assistant("ast_p", [text("p")], { cost: 0.5, tokens: usage(900) })];
     const result = await queryTokenUsageV2(
       async () => parent,
       async () => {
-        throw new Error("children endpoint down");
+        throw new Error("session listing down");
       },
       "ses_parent",
     );
-    expect(result?.runningCost).toBe(0.5);
-  });
-
-  test("a children listing that resolves undefined leaves the parent cost on its own", async () => {
-    const parent = [assistant("ast_p", [text("p")], { cost: 0.5, tokens: usage(900) })];
-    const result = await queryTokenUsageV2(async () => parent, async () => undefined, "ses_parent");
     expect(result?.runningCost).toBe(0.5);
   });
 });
@@ -805,6 +779,51 @@ function wiringBackend(messages: FakeMessages, children: Record<string, string[]
   return new V2Backend("http://127.0.0.1:1", "/work/project", client as unknown as OpenCodeClient);
 }
 
+/**
+ * A fake client for the running-cost walk (Stage 15.15, B5). The directory's session listing carries each record's
+ * `cost` and `parentID`. The parent's own message is the one assistant message with usage (900 tokens, cost 0.5).
+ * `listing.failing` makes the listing throw. Synthetic IDs only.
+ */
+/** A session record as the server returns it; a row with no `directory` is in the root directory. */
+function toInfo(s: { id: string; parentID?: string; cost: number; directory?: string }) {
+  return {
+    id: s.id,
+    ...(s.parentID !== undefined ? { parentID: s.parentID } : {}),
+    title: "session",
+    location: { directory: s.directory ?? "/work/project" },
+    time: { created: T, updated: T },
+    cost: s.cost,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  };
+}
+
+function costWiringBackend(
+  sessions: Array<{ id: string; parentID?: string; cost: number; directory?: string }>,
+  listing: { failing: boolean },
+): V2Backend {
+  const messages: FakeMessages = { ses_parent: [assistant("ast_p", [text("p")], { cost: 0.5, tokens: usage(900) })] };
+  const client = {
+    message: {
+      list: async (input: { sessionID: string }) => ({ data: messages[input.sessionID] ?? [], cursor: { next: null } }),
+    },
+    session: {
+      list: async (input: { parentID?: string }) => {
+        if (listing.failing) throw new Error("session listing failed");
+        // The server filters by parentID only, whatever the directory of each child.
+        const rows = sessions.filter((s) => input.parentID === undefined || s.parentID === input.parentID);
+        const data = rows.map(toInfo);
+        return { data, cursor: { next: null } };
+      },
+      get: async (input: { sessionID: string }) => {
+        if (listing.failing) throw new Error("session read failed");
+        const row = sessions.find((s) => s.id === input.sessionID);
+        return row === undefined ? undefined : toInfo(row);
+      },
+    },
+  };
+  return new V2Backend("http://127.0.0.1:1", "/work/project", client as unknown as OpenCodeClient);
+}
+
 describe("V2Backend.events wiring", () => {
   test("getHistory reads the message list and translates it", async () => {
     const backend = wiringBackend({ ses_1: [user("usr_1", "hello")] });
@@ -826,31 +845,32 @@ describe("V2Backend.events wiring", () => {
     expect(await backend.events.getLatestAssistantActivity("ses_1")).toBeNull();
   });
 
-  // The child is listed through session.list with parentID, then its messages are fetched, as in §4.9 and P3.
-  test("getTokenUsage adds the child's cost, read from the children listing and the child's messages", async () => {
-    const backend = wiringBackend(
-      {
-        ses_parent: [assistant("ast_p", [text("p")], { cost: 0.5, tokens: usage(900) })],
-        ses_child: [assistant("ast_c", [text("c")], { cost: 0.25, tokens: usage(7296) })],
-      },
-      { ses_parent: ["ses_child"] },
+  // Stage 15.15 (B5): the running cost is the session's cost plus every descendant's, from the directory's session
+  // listing. The tree is a parent, a child, a grandchild under the child, and a background child that no tool call
+  // ever showed (its parent link alone makes it a descendant).
+  test("getTokenUsage sums the session and all its descendants, including a background worker", async () => {
+    const listing = { failing: false };
+    const backend = costWiringBackend(
+      [
+        { id: "ses_parent", cost: 0.5 },
+        { id: "ses_child", parentID: "ses_parent", cost: 0.25 },
+        { id: "ses_grand", parentID: "ses_child", cost: 0.125, directory: "/work/worktree-elsewhere" },
+        { id: "ses_background", parentID: "ses_parent", cost: 0.0625 },
+      ],
+      listing,
     );
     expect(await backend.events.getTokenUsage("ses_parent")).toEqual({
       used: 900,
       providerID: MODEL.providerID,
       modelID: MODEL.id,
-      runningCost: 0.75,
+      runningCost: 0.9375,
     });
   });
 
-  test("getTokenUsage skips a child whose messages fail to load", async () => {
-    const backend = wiringBackend(
-      {
-        ses_parent: [assistant("ast_p", [text("p")], { cost: 0.5, tokens: usage(900) })],
-      },
-      { ses_parent: ["ses_child"] },
-      ["ses_child"],
-    );
+  // With no earlier total, a failed listing leaves the session's own assistant cost (the walk's keep-last rule is
+  // unit-tested in src/backend/v2-cost.test.ts, where the clock is injectable).
+  test("getTokenUsage falls back to the session's own cost when the listing fails before any success", async () => {
+    const backend = costWiringBackend([{ id: "ses_parent", cost: 0.5 }], { failing: true });
     expect((await backend.events.getTokenUsage("ses_parent"))?.runningCost).toBe(0.5);
   });
 });

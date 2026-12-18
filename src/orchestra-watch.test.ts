@@ -1,464 +1,278 @@
-import { describe, expect, test, beforeEach } from "bun:test";
-import { OrchestraWatcher, type OrchestraBadge } from "./orchestra-watch.ts";
+import { describe, expect, test } from "bun:test";
+import { OrchestraWatcher, activityForTool, type OrchestraBadge } from "./orchestra-watch.ts";
+import type { Backend, OrchestraState, WorkerInfo } from "./backend/types.ts";
 
-// Minimal stub Backend — the watcher only stores `backend` on a private field;
-// no method is invoked at runtime in these tests.
-const stubBackend: any = {};
+// Stage 15.15 (B2): the badge's rows come from the run state (`metadata.orchestra`: the workers list, startedAt,
+// the harness tokens and latest tool step). These tests feed the state in and never call the notifySubagent* methods.
+// Synthetic IDs only.
 
-function makeBadge(overrides: Partial<NonNullable<OrchestraBadge>> = {}): NonNullable<OrchestraBadge> {
+type State = Awaited<ReturnType<Backend["getOrchestraState"]>>;
+
+const NOW = Date.now();
+
+function worker(overrides: Partial<WorkerInfo> = {}): WorkerInfo {
   return {
-    mode: "brain",
-    title: "noop",
-    lastActivityAt: 1000,
-    subagents: [],
+    sessionID: "ses_worker_1",
+    parentID: "ses_harness",
+    agent: "planner",
+    model: { providerID: "amazon-bedrock-eu", id: "claude-sonnet-5-5" },
+    tokens: { input: 100, output: 20, cacheRead: 30, cacheWrite: 4, total: 154 },
+    cost: 0.5,
+    startedAt: NOW - 60_000,
+    endedAt: null,
+    state: "running",
+    activity: "Reading oc-db.py script",
+    context: { used: 88_000 },
     ...overrides,
   };
 }
 
-function freshWatcher(): OrchestraWatcher {
-  return new OrchestraWatcher(stubBackend);
-}
+const ACTIVE: NonNullable<State> = {
+  active: true,
+  mode: "brain",
+  title: "orchestra full - task",
+  parserWarnings: [],
+  model: { providerID: "amazon-bedrock-eu", id: "claude-opus-5-5" },
+};
 
-// Helper to directly seed/inspect the private badge state via cast.
-function setBadge(w: OrchestraWatcher, b: OrchestraBadge): void {
-  (w as any).badge = b;
-}
-function getBadge(w: OrchestraWatcher): OrchestraBadge {
-  return (w as any).badge;
-}
-function getQueue(w: OrchestraWatcher): Array<{ sessionID: string; agent: string; model: string; description?: string }> {
-  return (w as any)._pendingSubagentQueue;
-}
-
-let changed = 0;
-function attachCounter(w: OrchestraWatcher): void {
-  changed = 0;
-  w.on("changed", () => { changed += 1; });
-}
-
-beforeEach(() => {
-  changed = 0;
-});
-
-describe("OrchestraWatcher.notifySubagentStarted", () => {
-  test("with badge=null queues to _pendingSubagentQueue and does not emit 'changed'", () => {
-    const w = freshWatcher();
-    attachCounter(w);
-    w.notifySubagentStarted("ses_child", "planner", "sohoai/minimax-m3", "design plan");
-    expect(getBadge(w)).toBeNull();
-    expect(getQueue(w)).toHaveLength(1);
-    expect(getQueue(w)[0]).toEqual({
-      sessionID: "ses_child",
-      agent: "planner",
-      model: "sohoai/minimax-m3",
-      description: "design plan",
-    });
-    expect(changed).toBe(0);
-  });
-
-  test("with badge present pushes to badge.subagents and emits 'changed' exactly once", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge());
-    attachCounter(w);
-    w.notifySubagentStarted("ses_child", "planner", "sohoai/minimax-m3");
-    const b = getBadge(w)!;
-    expect(b.subagents).toHaveLength(1);
-    expect(b.subagents[0].sessionID).toBe("ses_child");
-    expect(b.subagents[0].agent).toBe("planner");
-    expect(b.subagents[0].model).toBe("sohoai/minimax-m3");
-    expect(b.subagents[0].lastActivityAt).toBeGreaterThan(0);
-    expect(changed).toBe(1);
-  });
-
-  test("dedup: pushing the same sessionID twice yields only one row", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge());
-    w.notifySubagentStarted("ses_child", "planner", "sohoai/minimax-m3");
-    w.notifySubagentStarted("ses_child", "planner", "sohoai/minimax-m3");
-    expect(getBadge(w)!.subagents).toHaveLength(1);
-  });
-});
-
-describe("OrchestraWatcher._updateBadge drain semantics", () => {
-  test("drains pending queue into the newly-set non-null badge", () => {
-    const w = freshWatcher();
-    w.notifySubagentStarted("ses_a", "planner", "sohoai/minimax-m3");
-    w.notifySubagentStarted("ses_b", "actor",   "sohoai/glm-5.1");
-    expect(getBadge(w)).toBeNull();
-    expect(getQueue(w)).toHaveLength(2);
-
-    attachCounter(w);
-    (w as any)._updateBadge(makeBadge());
-    const b = getBadge(w)!;
-    expect(b.subagents).toHaveLength(2);
-    expect(b.subagents.map(s => s.sessionID).sort()).toEqual(["ses_a", "ses_b"]);
-    expect(getQueue(w)).toHaveLength(0);
-  });
-
-  test("drain dedups: a queued sessionID already present on the new badge is skipped", () => {
-    const w = freshWatcher();
-    w.notifySubagentStarted("ses_a", "planner", "sohoai/minimax-m3");
-    const seeded = makeBadge({
-      subagents: [{ sessionID: "ses_a", agent: "planner", model: "sohoai/minimax-m3", lastActivityAt: 500 }],
-    });
-    (w as any)._updateBadge(seeded);
-    expect(getBadge(w)!.subagents).toHaveLength(1);
-  });
-});
-
-describe("OrchestraWatcher.notifySubagentEnded", () => {
-  test("removes the matching row by sessionID and emits 'changed'", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge({
-      subagents: [
-        { sessionID: "ses_a", agent: "planner", model: "m1", lastActivityAt: 1 },
-        { sessionID: "ses_b", agent: "actor",   model: "m2", lastActivityAt: 1 },
-      ],
-    }));
-    attachCounter(w);
-    w.notifySubagentEnded("ses_a");
-    const b = getBadge(w)!;
-    expect(b.subagents).toHaveLength(1);
-    expect(b.subagents[0].sessionID).toBe("ses_b");
-    expect(changed).toBe(1);
-  });
-
-  test("non-matching sessionID is a no-op (no throw, no row drop)", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge({
-      subagents: [{ sessionID: "ses_a", agent: "planner", model: "m1", lastActivityAt: 1 }],
-    }));
-    w.notifySubagentEnded("ses_other");
-    expect(getBadge(w)!.subagents).toHaveLength(1);
-  });
-
-  test("with badge=null is a no-op (no throw)", () => {
-    const w = freshWatcher();
-    expect(() => w.notifySubagentEnded("ses_any")).not.toThrow();
-  });
-});
-
-describe("OrchestraWatcher.notifyAllSubagentsEnded", () => {
-  test("clears badge.subagents and emits 'changed'", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge({
-      subagents: [
-        { sessionID: "ses_a", agent: "planner", model: "m1", lastActivityAt: 1 },
-        { sessionID: "ses_b", agent: "actor",   model: "m2", lastActivityAt: 1 },
-      ],
-    }));
-    attachCounter(w);
-    w.notifyAllSubagentsEnded();
-    expect(getBadge(w)!.subagents).toEqual([]);
-    expect(changed).toBe(1);
-  });
-
-  test("with badge=null is a no-op", () => {
-    const w = freshWatcher();
-    expect(() => w.notifyAllSubagentsEnded()).not.toThrow();
-  });
-});
-
-describe("OrchestraWatcher.notifySubagentActivity", () => {
-  test("bumps lastActivityAt on the matching row only and emits 'changed'", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge({
-      subagents: [
-        { sessionID: "ses_a", agent: "planner", model: "m1", lastActivityAt: 100 },
-        { sessionID: "ses_b", agent: "actor",   model: "m2", lastActivityAt: 100 },
-      ],
-    }));
-    attachCounter(w);
-    w.notifySubagentActivity("ses_a", 999);
-    const b = getBadge(w)!;
-    expect(b.subagents[0].lastActivityAt).toBe(999);
-    expect(b.subagents[1].lastActivityAt).toBe(100);
-    expect(changed).toBe(1);
-  });
-
-  test("unknown sessionID is a no-op (no throw, no emit)", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge({
-      subagents: [{ sessionID: "ses_a", agent: "planner", model: "m1", lastActivityAt: 100 }],
-    }));
-    attachCounter(w);
-    w.notifySubagentActivity("ses_unknown", 999);
-    expect(getBadge(w)!.subagents[0].lastActivityAt).toBe(100);
-    expect(changed).toBe(0);
-  });
-
-  test("with badge=null is a no-op", () => {
-    const w = freshWatcher();
-    expect(() => w.notifySubagentActivity("ses_any", 999)).not.toThrow();
-  });
-});
-
-describe("OrchestraWatcher.notifyParentActivity (unchanged from Stage 8.1.4, regression guard)", () => {
-  test("bumps badge.lastActivityAt and emits 'changed'", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge({ lastActivityAt: 100 }));
-    attachCounter(w);
-    w.notifyParentActivity(999);
-    expect(getBadge(w)!.lastActivityAt).toBe(999);
-    expect(changed).toBe(1);
-  });
-});
-
-describe("OrchestraWatcher emit identity (React same-reference bailout defeat)", () => {
-  // React's setState bails out when newValue is Object.is to the current value.
-  // The watcher mutates this.badge in place; without a new top-level reference
-  // on each emit, setOrchestraBadge would bail and React would not re-render
-  // until an unrelated state change (e.g. spinner tick). Each notify* method
-  // must emit a DIFFERENT object reference than the previous emit.
-  test("notifySubagentStarted emits a new badge object reference (not Object.is to previous)", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge());
-    const beforeRef = getBadge(w);
-    w.notifySubagentStarted("ses_child", "planner", "sohoai/minimax-m3");
-    const afterRef = getBadge(w);
-    expect(Object.is(beforeRef, afterRef)).toBe(false);
-  });
-
-  test("notifySubagentActivity emits a new badge object reference", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge({
-      subagents: [{ sessionID: "ses_a", agent: "planner", model: "m1", lastActivityAt: 100 }],
-    }));
-    const beforeRef = getBadge(w);
-    w.notifySubagentActivity("ses_a", 999);
-    const afterRef = getBadge(w);
-    expect(Object.is(beforeRef, afterRef)).toBe(false);
-  });
-
-  test("notifyParentActivity emits a new badge object reference", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge());
-    const beforeRef = getBadge(w);
-    w.notifyParentActivity(999);
-    const afterRef = getBadge(w);
-    expect(Object.is(beforeRef, afterRef)).toBe(false);
-  });
-
-  test("notifySubagentEnded emits a new badge object reference", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge({
-      subagents: [{ sessionID: "ses_a", agent: "planner", model: "m1", lastActivityAt: 100 }],
-    }));
-    const beforeRef = getBadge(w);
-    w.notifySubagentEnded("ses_a");
-    const afterRef = getBadge(w);
-    expect(Object.is(beforeRef, afterRef)).toBe(false);
-  });
-});
-
-describe("OrchestraWatcher._badgeContentEquals timestamp exclusion", () => {
-  let changed = 0;
-
-  function attachCounter(w: OrchestraWatcher): void {
-    changed = 0;
-    w.on("changed", () => { changed += 1; });
-  }
-
-  test("same content with different lastActivityAt does not emit (seeded badge timestamp preserved)", () => {
-    const w = freshWatcher();
-    
-    // Seed badge with lastActivityAt=1000
-    const seedBadge = makeBadge({ lastActivityAt: 1000 });
-    setBadge(w, seedBadge);
-    attachCounter(w);
-    
-    // Call _updateBadge with same content but lastActivityAt=9999
-    const newBadge = makeBadge({ lastActivityAt: 9999 });
-    (w as any)._updateBadge(newBadge);
-    
-    // Assert NO emit (timestamp exclusion)
-    expect(changed).toBe(0);
-    // Assert badge.lastActivityAt still 1000 (untouched)
-    expect(getBadge(w)!.lastActivityAt).toBe(1000);
-  });
-
-  test("real content change (different title) does emit", () => {
-    const w = freshWatcher();
-    
-    const seedBadge = makeBadge({ lastActivityAt: 1000, title: "old title" });
-    setBadge(w, seedBadge);
-    attachCounter(w);
-    
-    const newBadge = makeBadge({ lastActivityAt: 1000, title: "new title" });
-    (w as any)._updateBadge(newBadge);
-    
-    // Assert emit (content changed)
-    expect(changed).toBe(1);
-    // Assert new content is applied
-    expect(getBadge(w)!.title).toBe("new title");
-  });
-
-  test("subagent row timestamp difference does not emit", () => {
-    const w = freshWatcher();
-    
-    // Seed badge with subagent at lastActivityAt=100
-    const seedBadge = makeBadge({
-      subagents: [
-        { sessionID: "ses_a", agent: "planner", model: "m1", lastActivityAt: 100 },
-      ],
-    });
-    setBadge(w, seedBadge);
-    attachCounter(w);
-    
-    // Call _updateBadge with same subagent content but lastActivityAt=9999
-    const newBadge = makeBadge({
-      subagents: [
-        { sessionID: "ses_a", agent: "planner", model: "m1", lastActivityAt: 9999 },
-      ],
-    });
-    (w as any)._updateBadge(newBadge);
-    
-    // Assert NO emit (timestamp exclusion)
-    expect(changed).toBe(0);
-    // Assert subagent lastActivityAt still 100 (untouched)
-    expect(getBadge(w)!.subagents[0].lastActivityAt).toBe(100);
-  });
-
-  test("null badge comparison returns equality", () => {
-    const w = freshWatcher();
-    
-    // Both null - no change
-    const newBadge = null;
-    (w as any)._updateBadge(newBadge);
-    expect(getBadge(w)).toBeNull();
-    expect(changed).toBe(0);
-  });
-});
-
-describe("OrchestraWatcher.sweepStaleSubagents (Stage 8.1.6)", () => {
-  let changed = 0;
-
-  function attachCounter(w: OrchestraWatcher): void {
-    changed = 0;
-    w.on("changed", () => { changed += 1; });
-  }
-
-  test("drops only the stale row, emits changed once", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge({
-      subagents: [
-        { sessionID: "ses_fresh", agent: "planner", model: "m1", lastActivityAt: Date.now() - 5000 },
-        { sessionID: "ses_stale", agent: "actor", model: "m2", lastActivityAt: Date.now() - 200000 },
-      ],
-    }));
-    attachCounter(w);
-    w.sweepStaleSubagents(120_000);
-    const b = getBadge(w)!;
-    // Fresh row remains, stale row dropped
-    expect(b.subagents).toHaveLength(1);
-    expect(b.subagents[0].sessionID).toBe("ses_fresh");
-    // Changed listener fired
-    expect(changed).toBe(1);
-  });
-
-  test("both fresh → no drop, no emit", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge({
-      subagents: [
-        { sessionID: "ses_fresh1", agent: "planner", model: "m1", lastActivityAt: Date.now() - 5000 },
-        { sessionID: "ses_fresh2", agent: "actor", model: "m2", lastActivityAt: Date.now() - 5000 },
-      ],
-    }));
-    attachCounter(w);
-    w.sweepStaleSubagents(120_000);
-    const b = getBadge(w)!;
-    // Both rows remain
-    expect(b.subagents).toHaveLength(2);
-    expect(b.subagents[0].sessionID).toBe("ses_fresh1");
-    expect(b.subagents[1].sessionID).toBe("ses_fresh2");
-    // Changed listener NOT called
-    expect(changed).toBe(0);
-  });
-
-  test("both stale → both dropped, subagents empty", () => {
-    const w = freshWatcher();
-    setBadge(w, makeBadge({
-      subagents: [
-        { sessionID: "ses_stale1", agent: "planner", model: "m1", lastActivityAt: Date.now() - 200000 },
-        { sessionID: "ses_stale2", agent: "actor", model: "m2", lastActivityAt: Date.now() - 200000 },
-      ],
-    }));
-    attachCounter(w);
-    w.sweepStaleSubagents(120_000);
-    const b = getBadge(w)!;
-    // Both rows dropped
-    expect(b.subagents).toEqual([]);
-    expect(changed).toBe(1);
-  });
-});
-
-// The watcher is protocol-neutral: the run state comes from Backend.getOrchestraState
-// (API metadata on v2, legacy sidecar files on v1), the display names from listProviders.
-describe("OrchestraWatcher.refresh (backend-driven state)", () => {
-  type State = Awaited<ReturnType<import("./backend/types.ts").Backend["getOrchestraState"]>>;
-
-  function backendWith(states: Record<string, State>): any {
-    return {
-      getOrchestraState: async (sessionID: string) => states[sessionID] ?? null,
-      listProviders: async () => ({
-        data: { all: [{ id: "sohoai", models: { "glm-5.3-flash": { id: "glm-5.3-flash", name: "GLM 5.3 Flash" } } }], connected: ["sohoai"] },
-      }),
-    };
-  }
-  const STATE: State = {
-    active: true,
-    mode: "brain",
-    title: "orchestra full - task",
-    parserWarnings: [],
-    model: { providerID: "sohoai", id: "glm-5.3-flash" },
+/** A backend whose state per session can be changed between refreshes. Limits: 1M for the 5.x IDs, 200K otherwise. */
+function backendWith(states: Record<string, State>): { backend: Backend; states: Record<string, State> } {
+  const backend: any = {
+    getOrchestraState: async (sessionID: string) => states[sessionID] ?? null,
+    listProviders: async () => ({
+      data: {
+        all: [
+          {
+            id: "amazon-bedrock-eu",
+            models: {
+              "claude-sonnet-5-5": { id: "claude-sonnet-5-5", name: "Sonnet 5.5", limit: { context: 1_000_000 } },
+              "claude-opus-5-5": { id: "claude-opus-5-5", name: "Opus 5.5", limit: { context: 1_000_000 } },
+            },
+          },
+        ],
+        connected: ["amazon-bedrock-eu"],
+      },
+    }),
   };
+  return { backend: backend as Backend, states };
+}
 
-  test("builds the badge from the backend state, with the display name from listProviders", async () => {
-    const w = new OrchestraWatcher(backendWith({ ses_a: STATE }));
-    await (w as any).loadModelFriendlyNames();
-    w.setOcSessionID("ses_a");
-    await w.refresh();
-    const b = getBadge(w)!;
-    expect(b.mode).toBe("brain");
-    expect(b.title).toBe("orchestra full - task");
-    expect(b.parentModelRaw).toBe("sohoai/glm-5.3-flash");
-    expect(b.parentModelLabel).toBe("[sohoai/GLM 5.3 Flash]");
+/**
+ * Sets the watcher's session and reads its state once more. `setOcSessionID` starts a refresh of its own, and a refresh
+ * that overlaps an in-flight one returns at once (`refreshInFlight`), so the wait comes first.
+ */
+async function openSession(w: OrchestraWatcher, sessionID: string): Promise<void> {
+  w.setOcSessionID(sessionID);
+  while ((w as any).refreshInFlight) await new Promise((resolve) => setTimeout(resolve, 0));
+  await w.refresh();
+}
+
+function badgeOf(w: OrchestraWatcher): NonNullable<OrchestraBadge> {
+  const badge = w.getBadge();
+  if (badge === null) throw new Error("expected a badge");
+  return badge;
+}
+
+describe("activityForTool (the main row's activity, as oconona synthesises it)", () => {
+  test("reads, edits, shell, search and dispatch name the file or command", () => {
+    expect(activityForTool("read", { filePath: "/x/y/oc-db.py" })).toBe("Reading oc-db.py");
+    expect(activityForTool("edit", { file_path: "/x/app.ts" })).toBe("Editing app.ts");
+    expect(activityForTool("bash", { command: "ls   -la\n/tmp" })).toBe("Running ls -la");
+    expect(activityForTool("grep", { pattern: "needle" })).toBe("Searching needle");
+    expect(activityForTool("subagent", { agent: "actor" })).toBe("Dispatching actor");
   });
 
-  test("without a display name the label falls back to the raw model id", async () => {
-    const backend = backendWith({ ses_a: STATE });
-    backend.listProviders = async () => { throw new Error("down"); };
+  test("a shell step shows its first command, without leading cd or env assignments", () => {
+    expect(activityForTool("shell", { command: "cd /srv/project-a && git status" })).toBe("Running git status");
+    expect(activityForTool("bash", { command: 'cd "/a b" ; ls -la src' })).toBe("Running ls -la src");
+    expect(activityForTool("bash", { command: "cd /x &&\ncd /y && npm test" })).toBe("Running npm test");
+    expect(activityForTool("bash", { command: 'FOO=1 BAR="x y" npm test' })).toBe("Running npm test");
+    expect(activityForTool("bash", { command: "cd /x &&" })).toBe("Running command");
+    expect(activityForTool("bash", { command: "" })).toBe("Running command");
+  });
+
+  test("a long shell command is cut at a word boundary to at most 40 characters, ending with an ellipsis", () => {
+    const text = activityForTool("bash", { command: "git log --oneline --decorate --graph --all --since=2020-01-01" });
+    expect(text).toBe("Running git log --oneline --decorate --graph…");
+    expect(Array.from(text.slice("Running ".length)).length).toBeLessThanOrEqual(40);
+    // The first word is kept whole when the cut would land on a separator right after it.
+    const word = "x".repeat(34);
+    expect(activityForTool("bash", { command: `${word} && yyyy zzzz wwww qqqq rrrr` })).toBe(`Running ${word}…`);
+    // A first word longer than the limit is cut.
+    expect(activityForTool("bash", { command: "y".repeat(60) })).toBe(`Running ${"y".repeat(39)}…`);
+  });
+
+  test("a shell command never ends with a dangling separator", () => {
+    expect(activityForTool("bash", { command: "git add -A &&\n  git commit -m x" })).toBe("Running git add -A");
+    expect(activityForTool("bash", { command: "make |" })).toBe("Running make");
+  });
+
+  test("a missing input falls back to the bare verb, and an unknown tool is title-cased", () => {
+    expect(activityForTool("read", {})).toBe("Reading file");
+    expect(activityForTool("lsp_hover", {})).toBe("Lsp Hover");
+    expect(activityForTool("todowrite", {})).toBe("Updating plan");
+  });
+});
+
+describe("OrchestraWatcher badge rows from the run state", () => {
+  test("the badge has a main row from the harness state, and one row per running worker", async () => {
+    const { backend, states } = backendWith({
+      ses_a: {
+        ...ACTIVE,
+        startedAt: NOW - 10 * 60_000,
+        tokens: 206_000,
+        latestTool: { name: "subagent", input: { agent: "planner" } },
+        workers: [worker()],
+      },
+    });
     const w = new OrchestraWatcher(backend);
-    await (w as any).loadModelFriendlyNames();
-    w.setOcSessionID("ses_a");
-    await w.refresh();
-    expect(getBadge(w)!.parentModelLabel).toBe("[sohoai/glm-5.3-flash]");
+    await openSession(w, "ses_a");
+    const badge = badgeOf(w);
+    expect(badge.mode).toBe("brain");
+    expect(badge.model).toEqual({ providerID: "amazon-bedrock-eu", id: "claude-opus-5-5" });
+    expect(badge.main).toEqual({ activity: "Dispatching planner", startedAt: NOW - 10 * 60_000, tokens: 206_000 });
+    expect(badge.workers).toHaveLength(1);
+    expect(badge.workers[0]).toMatchObject({
+      sessionID: "ses_worker_1",
+      role: "planner",
+      model: { providerID: "amazon-bedrock-eu", id: "claude-sonnet-5-5" },
+      activity: "Reading oc-db.py script",
+      used: 88_000,
+      limit: 1_000_000,
+      tokens: 154,
+    });
+    expect(states.ses_a).toBeDefined();
   });
 
-  test("a refresh keeps the subagent rows, and a null state clears the badge", async () => {
-    const states: Record<string, State> = { ses_a: STATE };
-    const w = new OrchestraWatcher(backendWith(states));
-    w.setOcSessionID("ses_a");
-    await w.refresh();
-    w.notifySubagentStarted("ses_child", "general", "", "Run pwd");
-    await w.refresh();
-    expect(getBadge(w)!.subagents.map(s => s.sessionID)).toEqual(["ses_child"]);
+  test("completed and failed workers are not shown", async () => {
+    const { backend } = backendWith({
+      ses_a: {
+        ...ACTIVE,
+        workers: [
+          worker({ sessionID: "ses_done", state: "completed", endedAt: NOW }),
+          worker({ sessionID: "ses_failed", state: "failed", endedAt: NOW }),
+          worker({ sessionID: "ses_live", state: "running" }),
+        ],
+      },
+    });
+    const w = new OrchestraWatcher(backend);
+    await openSession(w, "ses_a");
+    expect(badgeOf(w).workers.map((r) => r.sessionID)).toEqual(["ses_live"]);
+  });
+
+  test("a worker without a model gets no limit; a worker without context gets no used figure", async () => {
+    const { backend } = backendWith({
+      ses_a: { ...ACTIVE, workers: [worker({ model: null, context: undefined, activity: undefined })] },
+    });
+    const w = new OrchestraWatcher(backend);
+    await openSession(w, "ses_a");
+    const row = badgeOf(w).workers[0];
+    expect(row.limit).toBeUndefined();
+    expect(row.used).toBeUndefined();
+    expect(row.activity).toBeUndefined();
+    expect(row.model).toBeNull();
+  });
+
+  test("a grandchild worker (parent is another worker) is shown like any running worker", async () => {
+    const { backend } = backendWith({
+      ses_a: { ...ACTIVE, workers: [worker({ sessionID: "ses_grand", parentID: "ses_worker_1", agent: "researcher" })] },
+    });
+    const w = new OrchestraWatcher(backend);
+    await openSession(w, "ses_a");
+    expect(badgeOf(w).workers.map((r) => r.role)).toEqual(["researcher"]);
+  });
+
+  test("a null state clears the badge", async () => {
+    const { backend, states } = backendWith({ ses_a: { ...ACTIVE, workers: [worker()] } });
+    const w = new OrchestraWatcher(backend);
+    await openSession(w, "ses_a");
+    expect(w.getBadge()).not.toBeNull();
     states.ses_a = null;
     await w.refresh();
-    expect(getBadge(w)).toBeNull();
+    expect(w.getBadge()).toBeNull();
   });
 
-  test("subagents queued before the badge exists are drained into it", async () => {
-    const w = new OrchestraWatcher(backendWith({ ses_a: STATE }));
-    w.notifySubagentStarted("ses_child", "general", "", undefined);
-    w.setOcSessionID("ses_a");
+  test("the rows follow each poll: a worker that finishes leaves the next badge", async () => {
+    const { backend, states } = backendWith({ ses_a: { ...ACTIVE, workers: [worker()] } });
+    const w = new OrchestraWatcher(backend);
+    await openSession(w, "ses_a");
+    expect(badgeOf(w).workers).toHaveLength(1);
+    states.ses_a = { ...ACTIVE, workers: [worker({ state: "completed", endedAt: NOW })] };
     await w.refresh();
-    expect(getBadge(w)!.subagents.map(s => s.sessionID)).toEqual(["ses_child"]);
+    expect(badgeOf(w).workers).toHaveLength(0);
+  });
+
+  test("the subagent events do not add or remove rows: the rows come from the state alone", async () => {
+    const { backend } = backendWith({ ses_a: { ...ACTIVE, workers: [] } });
+    const w = new OrchestraWatcher(backend);
+    await openSession(w, "ses_a");
+    w.notifySubagentStarted("ses_event_child", "explore", "p/m", "scan");
+    w.notifySubagentActivity("ses_event_child", NOW);
+    w.notifySubagentEnded("ses_event_child");
+    expect(badgeOf(w).workers).toEqual([]);
+  });
+
+  test("a state with no workers list shows the main row only", async () => {
+    const { backend } = backendWith({ ses_a: { ...ACTIVE } });
+    const w = new OrchestraWatcher(backend);
+    await openSession(w, "ses_a");
+    expect(badgeOf(w).workers).toEqual([]);
+    expect(badgeOf(w).main).toEqual({});
+  });
+});
+
+describe("OrchestraWatcher change detection", () => {
+  test("a refresh with the same content does not emit, even when the timestamps differ", async () => {
+    const { backend } = backendWith({ ses_a: { ...ACTIVE, workers: [worker()] } });
+    const w = new OrchestraWatcher(backend);
+    let changed = 0;
+    w.on("changed", () => { changed += 1; });
+    await openSession(w, "ses_a");
+    const first = changed;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await w.refresh();
+    expect(first).toBe(1);
+    expect(changed).toBe(1);
+  });
+
+  test("a worker's activity text change emits", async () => {
+    const { backend, states } = backendWith({ ses_a: { ...ACTIVE, workers: [worker()] } });
+    const w = new OrchestraWatcher(backend);
+    let changed = 0;
+    w.on("changed", () => { changed += 1; });
+    await openSession(w, "ses_a");
+    states.ses_a = { ...ACTIVE, workers: [worker({ activity: "Editing app.ts" })] };
+    await w.refresh();
+    expect(changed).toBe(2);
+    expect(badgeOf(w).workers[0].activity).toBe("Editing app.ts");
+  });
+
+  test("notifyParentActivity bumps the main row's timestamp and emits a new object", async () => {
+    const { backend } = backendWith({ ses_a: { ...ACTIVE } });
+    const w = new OrchestraWatcher(backend);
+    await openSession(w, "ses_a");
+    const before = w.getBadge();
+    let emitted: OrchestraBadge = null;
+    w.on("changed", (b) => { emitted = b; });
+    w.notifyParentActivity(12345);
+    expect(badgeOf(w).lastActivityAt).toBe(12345);
+    expect(emitted).not.toBe(before);
+  });
+});
+
+describe("OrchestraWatcher.refresh (backend-driven state)", () => {
+  test("builds the badge from the backend state, with the display name for the parent label", async () => {
+    const { backend } = backendWith({ ses_a: { ...ACTIVE, model: { providerID: "sohoai", id: "glm-5.3-flash" } } });
+    const w = new OrchestraWatcher(backend);
+    await openSession(w, "ses_a");
+    const badge = badgeOf(w);
+    expect(badge.title).toBe("orchestra full - task");
+    expect(badge.parentModelRaw).toBe("sohoai/glm-5.3-flash");
   });
 
   test("a result for a session the REPL has left is dropped", async () => {
     let release!: (s: State) => void;
-    const backend = backendWith({});
+    const { backend } = backendWith({});
     backend.getOrchestraState = (sessionID: string) =>
       sessionID === "ses_old" ? new Promise<State>((r) => { release = r; }) : Promise.resolve(null);
     const w = new OrchestraWatcher(backend);
@@ -466,16 +280,13 @@ describe("OrchestraWatcher.refresh (backend-driven state)", () => {
     const pending = w.refresh();
     (w as any).refreshInFlight = false; // let the switch's own refresh run
     w.setOcSessionID("ses_new");
-    release(STATE);
+    release(ACTIVE);
     await pending;
-    expect(getBadge(w)).toBeNull();
+    expect(w.getBadge()).toBeNull();
   });
 });
 
 describe("OrchestraWatcher run-ended (A5: final state of a finished run)", () => {
-  type State = Awaited<ReturnType<import("./backend/types.ts").Backend["getOrchestraState"]>>;
-  const ACTIVE: State = { active: true, mode: "brain", title: "orchestra full - task", parserWarnings: [] };
-
   function watcherWith(states: Record<string, State>): { w: OrchestraWatcher; ended: unknown[] } {
     const backend: any = { getOrchestraState: async (id: string) => states[id] ?? null, listProviders: async () => ({}) };
     const w = new OrchestraWatcher(backend);
@@ -485,88 +296,29 @@ describe("OrchestraWatcher run-ended (A5: final state of a finished run)", () =>
   }
 
   test("active then inactive emits one run-ended with outcome and warnings, and clears the badge", async () => {
-    const states: Record<string, State> = { ses_a: ACTIVE };
+    const states: Record<string, State> = { ses_a: { ...ACTIVE, workers: [] } };
     const { w, ended } = watcherWith(states);
-    w.setOcSessionID("ses_a");
-    await w.refresh();
-    expect(getBadge(w)).not.toBeNull();
+    await openSession(w, "ses_a");
+    expect(w.getBadge()).not.toBeNull();
     states.ses_a = { ...ACTIVE, active: false, outcome: "pass", parserWarnings: [{ code: "c", message: "m" }] };
     await w.refresh();
     await w.refresh();
-    expect(getBadge(w)).toBeNull();
+    expect(w.getBadge()).toBeNull();
     expect(ended).toEqual([{ mode: "brain", outcome: "pass", parserWarnings: [{ code: "c", message: "m" }] }]);
   });
 
-  test("an inactive state never preceded by an active one emits nothing (e.g. attaching after the run)", async () => {
+  test("an inactive state never preceded by an active one emits nothing", async () => {
     const { w, ended } = watcherWith({ ses_a: { ...ACTIVE, active: false, outcome: "pass" } });
-    w.setOcSessionID("ses_a");
-    await w.refresh();
+    await openSession(w, "ses_a");
     expect(ended).toEqual([]);
-    expect(getBadge(w)).toBeNull();
-  });
-
-  test("a run that disappears without a final state emits nothing", async () => {
-    const states: Record<string, State> = { ses_a: ACTIVE };
-    const { w, ended } = watcherWith(states);
-    w.setOcSessionID("ses_a");
-    await w.refresh();
-    states.ses_a = null;
-    await w.refresh();
-    expect(ended).toEqual([]);
+    expect(w.getBadge()).toBeNull();
   });
 
   test("an active run in one session and an inactive state in another emit nothing", async () => {
     const { w, ended } = watcherWith({ ses_a: ACTIVE, ses_b: { ...ACTIVE, active: false } });
-    w.setOcSessionID("ses_a");
-    await w.refresh();
+    await openSession(w, "ses_a");
     w.setOcSessionID("ses_b");
     await w.refresh();
     expect(ended).toEqual([]);
-  });
-});
-
-// A start queued while the badge is null must not outlive its end: an end with null badge drops the
-// queued start, and a sweep (notifyAllSubagentsEnded) with null badge clears the whole queue.
-describe("OrchestraWatcher queue cleanup with badge=null", () => {
-  function watcherWithBackend(): OrchestraWatcher {
-    return new OrchestraWatcher(stubBackend);
-  }
-
-  test("queued start + end with badge=null → after badge appears, no row", () => {
-    const w = watcherWithBackend();
-    w.notifySubagentStarted("ses_child", "actor", "m1", "Run sleep");
-    expect(getQueue(w)).toHaveLength(1);
-    w.notifySubagentEnded("ses_child");
-    expect(getQueue(w)).toHaveLength(0);
-    (w as any)._updateBadge(makeBadge());
-    expect(getBadge(w)).not.toBeNull();
-    expect(getBadge(w)!.subagents).toEqual([]);
-  });
-
-  test("queued start without end → drains into the badge as before", () => {
-    const w = watcherWithBackend();
-    w.notifySubagentStarted("ses_child", "actor", "m1", "Run sleep");
-    (w as any)._updateBadge(makeBadge());
-    expect(getBadge(w)!.subagents.map(s => s.sessionID)).toEqual(["ses_child"]);
-    expect(getQueue(w)).toHaveLength(0);
-  });
-
-  test("end for one queued start leaves the other queued starts to drain", () => {
-    const w = watcherWithBackend();
-    w.notifySubagentStarted("ses_a1", "planner", "m1");
-    w.notifySubagentStarted("ses_b1", "actor", "m2");
-    w.notifySubagentEnded("ses_a1");
-    (w as any)._updateBadge(makeBadge());
-    expect(getBadge(w)!.subagents.map(s => s.sessionID)).toEqual(["ses_b1"]);
-  });
-
-  test("notifyAllSubagentsEnded with badge=null clears the queue", () => {
-    const w = watcherWithBackend();
-    w.notifySubagentStarted("ses_x", "planner", "m1");
-    w.notifySubagentStarted("ses_y", "actor", "m2");
-    w.notifyAllSubagentsEnded();
-    expect(getQueue(w)).toHaveLength(0);
-    (w as any)._updateBadge(makeBadge());
-    expect(getBadge(w)!.subagents).toEqual([]);
   });
 });
