@@ -928,3 +928,49 @@ Base: `main` at `5ac1daf` (the redacted history; the Stage 15.10 entry cites its
   `src/app.tsx`). The check is `tmux display-message -p -t <pane> #{window_active}`, and the notice is `tmux display-message -d
   4000 -t <pane>`. Nothing runs outside tmux or with `--no-tmux-guard`; at most one notice per 2 s; failures are ignored. The
   `system-message` event carries the agent and state for it (`src/events.ts`, `src/backend/v2-events.ts`).
+
+### 2026-12-18--19-21 — Stage 15.12 — Background subagent rows and result line driven by the server's job and inbox frames, OpenCode 2.6.4
+
+**Implemented by:** Claude Code (Claude Haiku 5.5 via /brain Actor, Claude Opus 5.5 orchestrating) — 2026-12-18--19-21
+**Commit(s):** `4954966`, docs commit (this entry)
+
+Base: `main` at `e124ccc`.
+
+Stage 15.11 was checked live against OpenCode 2.6.4. Its plain rows never showed, the live `▷ subagent …` line never
+appeared (it appeared only on resume or resync), and the tmux notice never fired. The location-switch line worked. A
+live event-stream capture (2026-12-18) of one `subagent` dispatch shows why. The parent's tool call ends at once while
+the child keeps running. The server sends no `session.synthetic` frame, so the Stage 15.11 live path listened for an
+event that never arrives.
+
+- **Plain rows from the job frame.** `experimental.job.updated` with `info.kind` "subagent", for the REPL's own session
+  (`info.sessionID`), drives the plain rows (`src/backend/v2-events.ts`, `subagentJob`). Status "running" gives
+  `plain-subagent-started`, which adds or refreshes the row (`upsertPlainRow`, `src/subagent-rows.ts`). Any other status
+  gives `plain-subagent-finished`, which removes it. A subagent's tool-call end no longer removes a plain row. The
+  orchestra badge keeps its path: `subagent-detected`, `subagent-ended` and `subagent-activity` still feed the watcher.
+- **Plain rows are kept across turn ends.** A background child outlives the parent's turn, so the rows are not cleared
+  at parent turn end, at the resync's idle end, or at an error. They are cleared on a session switch.
+- **Live result line.** A `session.inbox.enqueued` (or `.delivered`) item of type `synthetic` whose `payload.metadata.source`
+  is "subagent" gives one `system-message` with the `subagent` field, which the tmux notifier reads
+  (`backgroundResultItem`). The `session.synthetic` case stays in place, harmless if the server ever sends it. Dedupe is by
+  inbox id, recorded in the rendered set. A later resync therefore skips the item when its message id equals the inbox id.
+- **Result text.** A `<background-result …>` wrapper is parsed (`parseBackgroundResult`, `src/subagent-message.ts`). The
+  line reads `▷ subagent <agent> <state> — <description>: <first content line>`, cut at 120 characters with an ellipsis.
+  The live path and the resync path (`translateHistoryV2`) call the same function, so both print the same text. Lines
+  without the wrapper keep the Stage 15.11 form.
+- **Project label.** A live `session.moved` gives a `system-message` with a `moved` field. `app.tsx` keeps the new directory
+  in state, and the status line's project label is `basename(moved directory)`. A session switch resets the state, and the
+  label returns to the configured server directory.
+- **Tests.** `src/backend/v2-events.test.ts` (job frames, the full tool-end sequence, the inbox item and its delivered
+  arrival, the other-source no-op), `src/subagent-message.test.ts` (the wrapper line and its cut), `src/subagent-rows.test.ts`
+  (upsert), `src/backend/v2-queries.test.ts` (the resync line for the same wrapper). Event shapes are the captured ones, with
+  generic ids. `bun test src/`: 781 pass, 1 fail (the pre-existing C1.4 byte-equal case). `tsc --noEmit`: 47 errors, the
+  baseline. `scripts/build.sh` builds `dist/octmux` (Mach-O arm64). The binary is not deployed.
+- **Deploy note.** `CLAUDE.md` gains the install gotcha: the binary is installed as a new inode (`cp` to a temporary name,
+  then `mv -f`). An in-place copy is SIGKILLed by the macOS code-signature check.
+- **Known limits.** The live shape of the job and inbox frames is taken from one capture, and no live run was made for this
+  stage. The inbox id equals the synthetic message's id on resync only if the server uses the same id; that is not checked.
+  The resync and replay path does not move the project label, because the history ops carry no directory. The plain row has
+  no model tag: the job frame carries no model, and the child's `session.created` no longer creates a row. The tmux notice
+  fires on the live path only, since the resync ops carry no `subagent` field.
+- **Not touched.** The orchestra badge path (`src/orchestra-watch.ts`), and the open item in `docs/TODO.md` on orchestra-badge
+  subagent rows.

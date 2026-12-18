@@ -15,6 +15,7 @@ After any change to `src/`, you MUST:
    - Do **not** go back to a `file:` path for any OpenCode client package: it makes `bun install` write symlinks to an absolute, host-specific path. A build on one host then leaves `node_modules` pointing at paths the other host does not have, and the next build there fails.
    - To bump the client, for example with an OpenCode upgrade, change the pin, then run `$HOME/.bun/bin/bun install` once on either host. It updates `bun.lock` and the shared `node_modules` for both.
    - Build on one host at a time, because both write the same `dist/octmux`. After each build, copy the binary to that host's `~/.local/bin/octmux`, and check the platform first (`file dist/octmux`: Mach-O arm64 on the Mac, ELF x86-64 on Linux). Copying the other platform's binary breaks octmux on that host.
+   - Install the binary as a new inode, never overwrite it in place. macOS caches the code signature per inode, so an in-place copy is SIGKILLed on start with "CODE SIGNING: rejecting invalid page". Use `cp dist/octmux ~/.local/bin/.octmux.new && mv -f ~/.local/bin/.octmux.new ~/.local/bin/octmux`.
    - `scripts/build.sh` uses `${BUN:-$HOME/.bun/bin/bun}`, so the bun path resolves per host.
 
 2. **Update docs and memory:**
