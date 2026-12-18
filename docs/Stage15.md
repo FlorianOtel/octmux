@@ -909,9 +909,9 @@ Base: `main` at `5ac1daf` (the redacted history; the Stage 15.10 entry cites its
   line naming the directory. The history form also names the previous directory.
 - **Resync selection.** `isCompleteRenderable` selects the subagent result and the location switch, so a gap resync
   renders the ones the live stream missed.
-- **Tests.** `src/subagent-rows.test.ts`, `src/subagent-message.test.ts`, `src/components/StatusLine.test.ts`, and new
+- **Tests.** `src/subagent-rows.test.ts`, `src/subagent-message.test.ts`, `src/components/StatusLine.test.ts`, `src/tmux-notify.test.ts`, and new
   cases in `src/backend/v2-events.test.ts` and `src/backend/v2-queries.test.ts`. The `location-switched` case moved out of
-  the no-op test. `bun test src/`: 760 pass, 1 fail (the pre-existing C1.4 byte-equal case). `tsc --noEmit`: 47 errors, the
+  the no-op test. `bun test src/`: 769 pass, 1 fail (the pre-existing C1.4 byte-equal case). `tsc --noEmit`: 47 errors, the
   baseline.
 - **README.** A "RAGNART notebook badge" subsection states the same-host limit: the renderer reads the local working
   directory, so the badge works only when the server runs on the octmux host.
