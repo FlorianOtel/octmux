@@ -13,7 +13,7 @@ type Props = {
   draft: string;
   /**
    * Stage 15.19: maximum option rows to render. Options past this cap are hidden behind a
-   * "↓ N more" line; their numbers still answer. Unset means no cap. app.tsx passes pickerMaxVisible.
+   * "↓ N more" line; their numbers still answer. Unset means no cap. app.tsx passes formOptionBudget (FIX-1).
    */
   maxVisible?: number;
 };

@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import type { FormField } from "../events.ts";
-import { answerForKey, answerInstruction, buildAnswer, isLastField, shouldReopenFormAfterReplyError, visibleFieldOptions } from "./form-modal-logic.ts";
+import { answerForKey, answerInstruction, buildAnswer, FORM_MODAL_ROWS, formOptionBudget, isLastField, shouldReopenFormAfterReplyError, visibleFieldOptions } from "./form-modal-logic.ts";
 
 // Fixture: the capture-1 choice field (docs/OpenCode-v2-protocol-capture.md §4.6), custom: true.
 const choiceCustom: FormField = {
@@ -289,5 +289,47 @@ describe("visibleFieldOptions", () => {
     expect(r.start).toBe(0);
     expect(r.items.length).toBeGreaterThanOrEqual(3);
     expect(r.hidden).toBe(40 - r.items.length);
+  });
+});
+
+describe("formOptionBudget (Stage 15.19 FIX-1)", () => {
+  // Fixed rows of FormModal with no description and no option rows, counted from FormModal.tsx.
+  const FIXED_NO_DESC = FORM_MODAL_ROWS.border + FORM_MODAL_ROWS.header + FORM_MODAL_ROWS.titleBlock
+    + FORM_MODAL_ROWS.optionsGap + FORM_MODAL_ROWS.customHint + FORM_MODAL_ROWS.inputBlock
+    + FORM_MODAL_ROWS.footerBlock + FORM_MODAL_ROWS.moreLine;
+  const FIXED_DESC = FIXED_NO_DESC + FORM_MODAL_ROWS.description;
+
+  test("the fixed row counts match FormModal.tsx (12 without description, 13 with)", () => {
+    expect(FIXED_NO_DESC).toBe(12);
+    expect(FIXED_DESC).toBe(13);
+  });
+
+  test("exact value: rows 40, chromeRows 6 leaves 40 - 1 - 6 - 12 = 21 option rows, 20 with a description", () => {
+    expect(formOptionBudget(40, 6, false)).toBe(21);
+    expect(formOptionBudget(40, 6, true)).toBe(20);
+  });
+
+  test("invariant: budget + fixed lines + chromeRows stays strictly below rows, with and without description", () => {
+    for (const chromeRows of [6, 9]) {
+      // From the first row where the floor of 3 no longer binds (the bound is budget >= 3).
+      for (let rows = chromeRows + FIXED_DESC + 4; rows <= 60; rows++) {
+        for (const hasDescription of [false, true]) {
+          const budget = formOptionBudget(rows, chromeRows, hasDescription);
+          const fixed = hasDescription ? FIXED_DESC : FIXED_NO_DESC;
+          expect(budget + fixed + chromeRows).toBeLessThan(rows);
+        }
+      }
+    }
+  });
+
+  test("floor: at rows 20 with chromeRows 6 the budget is 3 (the bound would be 1); the floor wins", () => {
+    // Known limit: with the pickers' floor of 3, a pane this small cannot hold the whole form below `rows`.
+    expect(formOptionBudget(20, 6, false)).toBe(3);
+    expect(formOptionBudget(20, 6, true)).toBe(3);
+  });
+
+  test("large panes: a typical 12-option form is not capped (rows 60, chromeRows 9)", () => {
+    expect(formOptionBudget(60, 9, false)).toBeGreaterThanOrEqual(12);
+    expect(formOptionBudget(60, 9, true)).toBeGreaterThanOrEqual(12);
   });
 });

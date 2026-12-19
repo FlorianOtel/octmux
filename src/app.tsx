@@ -23,7 +23,7 @@ import { PermissionStatusLine } from "./components/PermissionStatusLine.tsx";
 import { QuestionModal } from "./components/QuestionModal.tsx";
 import { FormModal } from "./components/FormModal.tsx";
 import { advanceForm, INITIAL_FORM_PROGRESS, type FormProgress } from "./components/form-state.ts";
-import { shouldReopenFormAfterReplyError } from "./components/form-modal-logic.ts";
+import { formOptionBudget, shouldReopenFormAfterReplyError } from "./components/form-modal-logic.ts";
 import { isModalActive } from "./modal-gate.ts";
 import { formatCompactionFailedLine, formatRetryLine, generatingStartAfterMessageCompleted, isNewRetryAttempt } from "./turn-status.ts";
 import { ResyncGate, decideResync, shouldEndCompacting } from "./resync-gate.ts";
@@ -2109,7 +2109,7 @@ export function App(props: AppProps) {
           regardless of /tools-output or /thinking-output toggle state. */}
       {permission && <PermissionModal title={permission.title} resources={permission.resources} onAnswer={handlePermission} />}
       {question && <QuestionModal questions={question.questions} currentSubIdx={currentSubIdx} />}
-      {formActive && form && <FormModal title={form.title} fields={form.fields} currentFieldIdx={formProgress.fieldIdx} draft={formProgress.draft} maxVisible={pickerMaxVisible} />}
+      {formActive && form && <FormModal title={form.title} fields={form.fields} currentFieldIdx={formProgress.fieldIdx} draft={formProgress.draft} maxVisible={formOptionBudget(rows, chromeRows, !!form.fields[formProgress.fieldIdx]?.description)} />}
       {isCompacting && <CompactingModal />}
       {modelPicker && (
         <ModelPickerModal

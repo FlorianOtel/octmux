@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Haiku 5.5)
-updated_at: 2026-12-19--11-08
+updated_at: 2026-12-19--11-25
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -1066,7 +1066,7 @@ event that never arrives.
 ### 2026-12-19--11-07 — Stage 15.19 — Pause the ticks and cap the form height to cut form-modal flicker
 
 **Implemented by:** Claude Code (Claude Haiku 5.5) — 2026-12-19--11-07
-**Commit(s):** `376f06b`
+**Commit(s):** `376f06b`, `(uncommitted — pending operator commit)`
 
 - **Symptom:** the multiple-choice form (FormModal) flickers heavily while it is shown.
 - **Cause:** `src/app.tsx:641` runs a 250 ms `setInterval` that sets `spinnerFrame` unconditionally, so the whole live area re-renders four times a second. `src/components/SubprocessStatus.tsx:10` runs a 50 ms interval for each ProcLine (thinking, tools, generating), and the pending question tool keeps `procTimes.tools` set while the form is open. Ink then redraws the dynamic region on every render. When the live area is at least the terminal height, Ink also writes a full clear each render with no equality check (`node_modules/ink/build/ink.js:121-124`). The same mechanism was fixed for the pickers in Stage 15 (`docs/Stage15.md`, the picker height fix). The form is rendered in the live area at `app.tsx` (FormModal next to SubprocessStatus and StatusLine).
@@ -1086,3 +1086,7 @@ event that never arrives.
 - **Build:** `BUN=/opt/homebrew/bin/bun bash scripts/build.sh` succeeded; `dist/octmux` is Mach-O arm64. The binary is installed at `~/.local/bin/octmux` as a new inode.
 - **Known limit:** the compacting modal is not paused (`CompactingModal` is outside the gate). The StatusLine spinner also freezes while a modal is open. The FormModal height cap hides options on small terminals; number entry still works, and the "↓ N more" line says so.
 - **Not covered:** there is no Ink component-test harness in the repo. The wiring in `app.tsx` and `FormModal.tsx` is checked only by the live measurement; the decisions are pure functions under unit test.
+- **Follow-up (FIX-1, review finding):** Review 1 found that Fix 3 reused `pickerMaxVisible = max(3, rows - chromeRows - 6)`. That reserve is calibrated for the borderless list pickers, not for FormModal, which has about 12 fixed rows of its own (border 2, header 1, title block 2, options gap 1, custom hint 1, input block 2, footer block 2, and the "↓ N more" line 1, plus the description 1 when present). The cap overshot by several rows, so the live area could still reach the terminal height. The fix is a separate budget: `formOptionBudget(rows, chromeRows, hasDescription)` in `form-modal-logic.ts`, with the row counts named in `FORM_MODAL_ROWS` from the FormModal.tsx JSX. It returns `max(3, rows - 1 - chromeRows - fixed)`, where the `- 1` keeps the Ink `>=` boundary. `app.tsx` passes `formOptionBudget(rows, chromeRows, !!form.fields[formProgress.fieldIdx]?.description)` to FormModal, in place of `pickerMaxVisible`. The "custom hint" row is reserved even when the field has no custom answer, so the budget does not depend on the field. Tests: the fixed counts (12 and 13), exact values at rows 40, an invariant (budget + fixed + chrome < rows) for rows 23 to 60 with chrome 6 and 9, with and without description, the floor at rows 20, and a typical 12-option form at rows 60 not being capped.
+- **Follow-up limit, found in the live check:** at 22 rows the floor of 3 binds (the bound is 0), so the form still exceeds the pane. The top border and header scroll off, and the pane holds the 3 visible options, the "↓ 9 more" line, the input block and the footer. With the chrome at about 9 rows, the floor binds below 25 rows without a description (below 26 with one), and there the form can exceed the pane. The floor is kept on purpose, as the picker floor is; a pane that small needs a smaller form or a larger window. Above that threshold the invariant holds, and a test covers it.
+- **Follow-up live result (tmux window at 171x22, a 12-option single-choice form; the pane was resized with `tmux resize-window` on that window only):** the capture shows "↓ 9 more — press its number to answer" and "or type a custom answer". The form's top edge is cut off, as described above. Pipe-pane for 10 s after the form was shown gave 0 bytes, with 0 ESC[2J, 0 ESC[3J, 0 ESC[2K, 0 ESC[H and 0 ESC[1A. Entering `12` and Enter answered the hidden option (the reply read "you picked Gray").
+- **Follow-up tests:** `bun test` on the `._*`-excluded set gives 855 pass, 1 fail (the pre-existing C1.4 fixture), 856 tests. `tsc --noEmit` reports 47 errors, the baseline count.

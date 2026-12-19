@@ -24,6 +24,57 @@ export function visibleFieldOptions<T>(
   return { items: options.slice(start, end), start, end, hidden: options.length - (end - start) };
 }
 
+/**
+ * Stage 15.19 FIX-1: rows FormModal.tsx renders around its option list, counted from the JSX.
+ * Each Box with `marginTop={1}` contributes its blank row plus its text row.
+ */
+export const FORM_MODAL_ROWS = {
+  /** Round border: top and bottom edge (FormModal.tsx outer Box). */
+  border: 2,
+  /** Header line "▶ Form — title (field i/n)". */
+  header: 1,
+  /** Title block: marginTop 1 plus the field title line. */
+  titleBlock: 2,
+  /** Blank row above the options list (options Box marginTop 1). */
+  optionsGap: 1,
+  /** "or type a custom answer" line. Reserved even when field.custom is off, so the budget never depends on it. */
+  customHint: 1,
+  /** Input block (marginTop 1 plus the input or y/n line). Free-text and boolean fields both use it. */
+  inputBlock: 2,
+  /** Footer block (marginTop 1 plus the instruction line). */
+  footerBlock: 2,
+  /** Field description line, present only when the field has one. */
+  description: 1,
+  /** "↓ N more — press its number to answer" line, present only when options are hidden. */
+  moreLine: 1,
+} as const;
+
+/** Same floor the pickers use (`pickerMaxVisible` in app.tsx). */
+const FORM_OPTION_FLOOR = 3;
+
+/**
+ * Stage 15.19 FIX-1: the largest number of option rows FormModal may render so that the live area
+ * (`chromeRows` plus the whole form) stays strictly below `rows`. The "- 1" keeps the same Ink
+ * `>=` boundary the pickers reserve (ink.js full-clear check). The result never drops below
+ * FORM_OPTION_FLOOR, so at very small panes the floor wins over the bound.
+ *
+ * `hasDescription` reserves the description line. The "↓ N more" line is always reserved, even
+ * when nothing is hidden, so the budget does not depend on the current window.
+ */
+export function formOptionBudget(rows: number, chromeRows: number, hasDescription: boolean): number {
+  const fixed =
+    FORM_MODAL_ROWS.border +
+    FORM_MODAL_ROWS.header +
+    FORM_MODAL_ROWS.titleBlock +
+    FORM_MODAL_ROWS.optionsGap +
+    FORM_MODAL_ROWS.customHint +
+    FORM_MODAL_ROWS.inputBlock +
+    FORM_MODAL_ROWS.footerBlock +
+    FORM_MODAL_ROWS.moreLine +
+    (hasDescription ? FORM_MODAL_ROWS.description : 0);
+  return Math.max(FORM_OPTION_FLOOR, rows - 1 - chromeRows - fixed);
+}
+
 /** One answer value, as accepted by `FormAnswer` in `src/backend/types.ts`. */
 export type FormAnswerValue = FormAnswer[string];
 
