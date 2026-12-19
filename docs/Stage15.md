@@ -1052,7 +1052,7 @@ event that never arrives.
 ### 2026-12-19--11-00 — Stage 15.18 — Undo the marked-terminal colon placeholder in table cells
 
 **Implemented by:** Claude Code (Claude Haiku 5.5) — 2026-12-19--11-00
-**Commit(s):** (uncommitted — pending operator commit)
+**Commit(s):** `a97e1b6`
 
 - **Symptom:** a table cell with a colon inside inline code shows the placeholder. `` `notes.txt:1` `` renders as `notes.txt*#COLON|*1`. Plain-text colons in cells are fine, and so are colons in paragraphs.
 - **Cause:** marked-terminal swaps each `:` inside a code span for `*#COLON|*` (`node_modules/marked-terminal/index.js:15-16`, codespan at `:283-289`). It undoes the swap only in its own `transform` (`:65`, `:617-619`), which runs for paragraphs (`:205`) and table bodies (`:247`). octmux's table override in `src/renderer/block-buffer.ts` calls `parser.parseInline` directly (`parseCell`), so the placeholder survives in every table cell.
