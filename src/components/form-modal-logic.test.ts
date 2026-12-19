@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import type { FormField } from "../events.ts";
-import { answerForKey, answerInstruction, buildAnswer, isLastField, shouldReopenFormAfterReplyError } from "./form-modal-logic.ts";
+import { answerForKey, answerInstruction, buildAnswer, isLastField, shouldReopenFormAfterReplyError, visibleFieldOptions } from "./form-modal-logic.ts";
 
 // Fixture: the capture-1 choice field (docs/OpenCode-v2-protocol-capture.md §4.6), custom: true.
 const choiceCustom: FormField = {
@@ -261,5 +261,33 @@ describe("shouldReopenFormAfterReplyError (Stage 15.13)", () => {
     expect(shouldReopenFormAfterReplyError("FormNotFoundError: no such form")).toBe(false);
     expect(shouldReopenFormAfterReplyError("form already answered")).toBe(false);
     expect(shouldReopenFormAfterReplyError("HTTP 404")).toBe(false);
+  });
+});
+
+// Stage 15.19: FormModal renders at most `maxVisible` options so the form stays below the window height.
+describe("visibleFieldOptions", () => {
+  test("fits: every option is visible and nothing is hidden", () => {
+    const r = visibleFieldOptions(["a", "b", "c", "d"], 6);
+    expect(r.items).toEqual(["a", "b", "c", "d"]);
+    expect(r.hidden).toBe(0);
+    expect(r.start).toBe(0);
+    expect(r.end).toBe(4);
+  });
+
+  test("overflow: 3 of 10 visible, 7 hidden, window starts at option 0", () => {
+    const opts = ["o0", "o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8", "o9"];
+    const r = visibleFieldOptions(opts, 3);
+    expect(r.items).toEqual(["o0", "o1", "o2"]);
+    expect(r.start).toBe(0);
+    expect(r.end).toBe(3);
+    expect(r.hidden).toBe(7);
+  });
+
+  test("default: without maxVisible the window still starts at option 0 and shows at least 3", () => {
+    const opts = Array.from({ length: 40 }, (_, i) => `o${i}`);
+    const r = visibleFieldOptions(opts, undefined);
+    expect(r.start).toBe(0);
+    expect(r.items.length).toBeGreaterThanOrEqual(3);
+    expect(r.hidden).toBe(40 - r.items.length);
   });
 });

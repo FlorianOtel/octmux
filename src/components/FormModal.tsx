@@ -1,6 +1,6 @@
 import { Box, Text } from "ink";
 import type { FormField } from "../events.ts";
-import { answerInstruction, isLastField } from "./form-modal-logic.ts";
+import { answerInstruction, isLastField, visibleFieldOptions } from "./form-modal-logic.ts";
 
 type Props = {
   /** Form title, shown in the header. */
@@ -11,6 +11,11 @@ type Props = {
   currentFieldIdx: number;
   /** Text typed so far for the current field. Input handling lives in app.tsx. */
   draft: string;
+  /**
+   * Stage 15.19: maximum option rows to render. Options past this cap are hidden behind a
+   * "↓ N more" line; their numbers still answer. Unset means no cap. app.tsx passes pickerMaxVisible.
+   */
+  maxVisible?: number;
 };
 
 /**
@@ -19,12 +24,14 @@ type Props = {
  * `answerForKey` / `buildAnswer` from `form-modal-logic.ts`, mirroring how
  * `QuestionModal` is driven by `handleQuestion`.
  */
-export function FormModal({ title, fields, currentFieldIdx, draft }: Props) {
+export function FormModal({ title, fields, currentFieldIdx, draft, maxVisible }: Props) {
   const field = fields[currentFieldIdx];
   if (!field) return null;
 
-  const options = field.options ?? [];
-  const hasOptions = options.length > 0;
+  const allOptions = field.options ?? [];
+  // Stage 15.19: cap the rendered option rows so the form plus chrome stays below the terminal height.
+  const { items: options, hidden } = visibleFieldOptions(allOptions, maxVisible);
+  const hasOptions = allOptions.length > 0;
   const isBoolean = field.type === "boolean";
   const isLast = isLastField(currentFieldIdx, fields);
 
@@ -51,6 +58,7 @@ export function FormModal({ title, fields, currentFieldIdx, draft }: Props) {
               {o.description ? <Text dimColor>{` — ${o.description}`}</Text> : null}
             </Text>
           ))}
+          {hidden > 0 ? <Text dimColor>{`  ↓ ${hidden} more — press its number to answer`}</Text> : null}
           {field.custom ? <Text dimColor>{"  or type a custom answer"}</Text> : null}
         </Box>
       ) : null}

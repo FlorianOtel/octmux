@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Haiku 5.5)
-updated_at: 2026-12-19--11-00
+updated_at: 2026-12-19--10-08
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -1062,3 +1062,27 @@ event that never arrives.
 - **Verification:** `bun test src/` (with the AppleDouble `._*` files excluded, see below): 838 pass, 1 fail, 839 tests. The one failure is the pre-existing C1.4 fixture `/var/tmp/render-this-as-markdown.md` (missing). The unfiltered `bun test src/` run gives 838 pass, 4 fail, 3 errors, where the extra fail and errors come from the AppleDouble files; the 15.17 baseline unfiltered run was 837 pass, 3 fail, 2 errors. The new test is the +1 pass. `tsc --noEmit` reports 47 errors, the same count as baseline; none is in a changed line. `bash scripts/build.sh` succeeded; `dist/octmux` is Mach-O arm64. The binary is installed at `~/.local/bin/octmux` as a new inode.
 - **Test note:** macOS AppleDouble files (`src/renderer/._block-buffer.ts`, `._block-buffer.test.ts`) were created next to the edited files. Bun collects `._*.test.ts` as tests and reports them as unhandled errors. They are gitignored by `._*` and are not part of this commit.
 - **Runtime probe:** `/tmp/octmux-brain/probe/probe2.ts` inlines its own copy of the table override and does not import the real `block-buffer`, so it cannot test this fix. The unit test above drives the real `BlockBufferRenderer` instead.
+
+### 2026-12-19--10-07 — Stage 15.19 — Pause the ticks and cap the form height to cut form-modal flicker
+
+**Implemented by:** Claude Code (Claude Haiku 5.5) — 2026-12-19--10-07
+**Commit(s):** `(uncommitted — pending operator commit)`
+
+- **Symptom:** the multiple-choice form (FormModal) flickers heavily while it is shown.
+- **Cause:** `src/app.tsx:641` runs a 250 ms `setInterval` that sets `spinnerFrame` unconditionally, so the whole live area re-renders four times a second. `src/components/SubprocessStatus.tsx:10` runs a 50 ms interval for each ProcLine (thinking, tools, generating), and the pending question tool keeps `procTimes.tools` set while the form is open. Ink then redraws the dynamic region on every render. When the live area is at least the terminal height, Ink also writes a full clear each render with no equality check (`node_modules/ink/build/ink.js:121-124`). The same mechanism was fixed for the pickers in Stage 15 (`docs/Stage15.md`, the picker height fix). The form is rendered in the live area at `app.tsx` (FormModal next to SubprocessStatus and StatusLine).
+- **Fix 1, pause the ticks while a modal is open:** new `src/modal-gate.ts` with `ModalFlags {permission, formActive, question, modelPicker, sessionPicker, rewindPicker}` and `isModalActive()`. `app.tsx` computes `modalActive` from these flags, mirrors it in `modalActiveRef` (same pattern as `pendingQueueRef`), and the spinner interval skips its update while the ref is set. `SubprocessStatus` takes `paused`; `ProcLine` returns early from its effect when paused, with deps `[paused]`. The question modal is included, as the Brain amendment requires.
+- **Fix 2, slower ProcLine tick:** `SubprocessStatus.tsx` exports `PROC_LINE_TICK_MS = 250` (was 50 ms).
+- **Fix 3, cap the FormModal height:** `form-modal-logic.ts` adds `visibleFieldOptions(options, maxVisible)`, which uses `pickerWindow(total, 0, maxVisible)`. `FormModal.tsx` takes a `maxVisible` prop and renders only the visible options, then a dim line `↓ N more — press its number to answer` when options are hidden. `app.tsx` passes `maxVisible={pickerMaxVisible}`. Number entry still answers every option (`answerForKey` accepts 1..N).
+- **Measurement (live, tmux window running the binary at 171x35, a 4-option question form, pipe-pane for 10 s each):**
+
+  | Run | Bytes | ESC[2J | ESC[3J | ESC[H | ESC[2K | ESC[1A |
+  |---|---|---|---|---|---|---|
+  | Before (15.18 binary) | 2,440,665 | 0 | 0 | 0 | 9,875 | 9,480 |
+  | After (15.19 binary), sample 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+  | After (15.19 binary), sample 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+  The form was on screen for both after samples (the capture showed it at 171x35, and the ticks stayed frozen). The before run produced 2 MB of erase-line and cursor-up traffic in 10 s; the after run produced none. The run is a single live session, so treat the numbers as directional. The Ink clear path (2J/3J) did not fire at this pane height in either run, so the before cost is line churn, not full clears.
+- **Tests:** `src/modal-gate.test.ts` (8 table rows), `src/components/SubprocessStatus.test.ts` (the tick is 250 ms), and `src/components/form-modal-logic.test.ts` (3 `visibleFieldOptions` cases: fits, overflow with 3 of 10 visible and 7 hidden, default). With the AppleDouble `._*` files excluded, `bun test` reports 850 pass, 1 fail, 851 tests. The one failure is the pre-existing C1.4 fixture `/var/tmp/render-this-as-markdown.md`. The unfiltered `bun test src/` run gives 850 pass, 7 fail, 6 errors, where the extra fails and errors come from the AppleDouble files on the NFS tree. `tsc --noEmit` reports 47 errors, the same count as baseline. None is in a changed line.
+- **Build:** `BUN=/opt/homebrew/bin/bun bash scripts/build.sh` succeeded; `dist/octmux` is Mach-O arm64. The binary is installed at `~/.local/bin/octmux` as a new inode.
+- **Known limit:** the compacting modal is not paused (`CompactingModal` is outside the gate). The StatusLine spinner also freezes while a modal is open. The FormModal height cap hides options on small terminals; number entry still works, and the "↓ N more" line says so.
+- **Not covered:** there is no Ink component-test harness in the repo. The wiring in `app.tsx` and `FormModal.tsx` is checked only by the live measurement; the decisions are pure functions under unit test.

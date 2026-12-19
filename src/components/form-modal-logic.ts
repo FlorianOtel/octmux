@@ -8,6 +8,21 @@
 
 import type { FormField } from "../events.ts";
 import type { FormAnswer } from "../backend/types.ts";
+import { pickerWindow } from "./picker-window.ts";
+
+/**
+ * Stage 15.19: the slice of a field's options that FormModal renders, capped at `maxVisible` rows.
+ * The window always starts at option 0 (the form has no cursor), so `hidden` options follow the
+ * visible ones. Number entry still answers any option, including the hidden ones (answerForKey
+ * accepts 1..N), which is why the modal shows a "press its number" hint for them.
+ */
+export function visibleFieldOptions<T>(
+  options: readonly T[],
+  maxVisible: number | undefined,
+): { items: T[]; start: number; end: number; hidden: number } {
+  const { start, end } = pickerWindow(options.length, 0, maxVisible);
+  return { items: options.slice(start, end), start, end, hidden: options.length - (end - start) };
+}
 
 /** One answer value, as accepted by `FormAnswer` in `src/backend/types.ts`. */
 export type FormAnswerValue = FormAnswer[string];

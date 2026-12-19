@@ -24,6 +24,7 @@ import { QuestionModal } from "./components/QuestionModal.tsx";
 import { FormModal } from "./components/FormModal.tsx";
 import { advanceForm, INITIAL_FORM_PROGRESS, type FormProgress } from "./components/form-state.ts";
 import { shouldReopenFormAfterReplyError } from "./components/form-modal-logic.ts";
+import { isModalActive } from "./modal-gate.ts";
 import { formatCompactionFailedLine, formatRetryLine, generatingStartAfterMessageCompleted, isNewRetryAttempt } from "./turn-status.ts";
 import { ResyncGate, decideResync, shouldEndCompacting } from "./resync-gate.ts";
 import type { BackendForm, UserTurn } from "./backend/types.ts";
@@ -214,6 +215,12 @@ export function App(props: AppProps) {
   // is open stays in `form` state. It shows when that modal closes, because the form is not dropped here.
   // This keeps each modal's own key path (PromptInput and the picker's useInput) working.
   const formActive = !!form && !permission && !question && !modelPicker && !sessionPicker && !rewindPicker && !isCompacting;
+  // Stage 15.19: while a gated modal (permission, form, question, picker) is open, the periodic ticks pause
+  // (spinner below, ProcLine in SubprocessStatus). Each tick re-renders the live area, which reads as flicker
+  // behind a multiple-choice modal. The ref mirrors the value so the interval callback reads the current state.
+  const modalActive = isModalActive({ permission: !!permission, formActive, question: !!question, modelPicker: !!modelPicker, sessionPicker: !!sessionPicker, rewindPicker: !!rewindPicker });
+  const modalActiveRef = useRef(modalActive);
+  modalActiveRef.current = modalActive;
   // Stage 9.1 (Piece 2B, revised): current sub-question index, owned by app.tsx
   // so handleSubmit can track the current sub-question index during multi-Q collection.
   const [currentSubIdx, setCurrentSubIdx] = useState<number>(0);
@@ -636,9 +643,12 @@ export function App(props: AppProps) {
     ragnartWatcherRef.current?.setOcSessionID(sessionID);
   }, [sessionID]);
 
-  // Spinner tick: advance frame every 250 ms
+  // Spinner tick: advance frame every 250 ms. Stage 15.19: skipped while a gated modal is open (modalActiveRef).
   useEffect(() => {
-    const handle = setInterval(() => setSpinnerFrame(f => (f + 1) % 4), 250);
+    const handle = setInterval(() => {
+      if (modalActiveRef.current) return;
+      setSpinnerFrame(f => (f + 1) % 4);
+    }, 250);
     return () => clearInterval(handle);
   }, []);
 
@@ -2099,7 +2109,7 @@ export function App(props: AppProps) {
           regardless of /tools-output or /thinking-output toggle state. */}
       {permission && <PermissionModal title={permission.title} resources={permission.resources} onAnswer={handlePermission} />}
       {question && <QuestionModal questions={question.questions} currentSubIdx={currentSubIdx} />}
-      {formActive && form && <FormModal title={form.title} fields={form.fields} currentFieldIdx={formProgress.fieldIdx} draft={formProgress.draft} />}
+      {formActive && form && <FormModal title={form.title} fields={form.fields} currentFieldIdx={formProgress.fieldIdx} draft={formProgress.draft} maxVisible={pickerMaxVisible} />}
       {isCompacting && <CompactingModal />}
       {modelPicker && (
         <ModelPickerModal
@@ -2138,7 +2148,7 @@ export function App(props: AppProps) {
         />
       )}
       <Box ref={chromeRef} flexDirection="column" marginBottom={0}>
-        <SubprocessStatus thinking={procTimes.thinking} tools={procTimes.tools} generating={procTimes.generating} />
+        <SubprocessStatus thinking={procTimes.thinking} tools={procTimes.tools} generating={procTimes.generating} paused={modalActive} />
         {revertState && <Text color="yellow" dimColor>{formatRevertBanner(revertState.fileCount)}</Text>}
         {pendingQueue.length > 0 && (
           <Text color="yellow" dimColor>
