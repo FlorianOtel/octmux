@@ -1066,7 +1066,7 @@ event that never arrives.
 ### 2026-12-19--11-07 — Stage 15.19 — Pause the ticks and cap the form height to cut form-modal flicker
 
 **Implemented by:** Claude Code (Claude Haiku 5.5) — 2026-12-19--11-07
-**Commit(s):** `376f06b`, `(uncommitted — pending operator commit)`
+**Commit(s):** `376f06b`, `1eacde4`
 
 - **Symptom:** the multiple-choice form (FormModal) flickers heavily while it is shown.
 - **Cause:** `src/app.tsx:641` runs a 250 ms `setInterval` that sets `spinnerFrame` unconditionally, so the whole live area re-renders four times a second. `src/components/SubprocessStatus.tsx:10` runs a 50 ms interval for each ProcLine (thinking, tools, generating), and the pending question tool keeps `procTimes.tools` set while the form is open. Ink then redraws the dynamic region on every render. When the live area is at least the terminal height, Ink also writes a full clear each render with no equality check (`node_modules/ink/build/ink.js:121-124`). The same mechanism was fixed for the pickers in Stage 15 (`docs/Stage15.md`, the picker height fix). The form is rendered in the live area at `app.tsx` (FormModal next to SubprocessStatus and StatusLine).
