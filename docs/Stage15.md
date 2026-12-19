@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Haiku 5.5)
-updated_at: 2026-12-19--09-54
+updated_at: 2026-12-19--10-57
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -1038,7 +1038,7 @@ event that never arrives.
 ### 2026-12-19--09-52 — Stage 15.17 — Remove the orchestra main row; subagent rows only
 
 **Implemented by:** Claude Code (Claude Haiku 5.5) — 2026-12-19--09-52
-**Commit(s):** (uncommitted — pending operator commit)
+**Commit(s):** `08739c5`
 
 - **Rule:** the expanded orchestra rows are for Brain's subagents only, never the harness/Brain session. The badge has no "main" row. The cap (five rows, then "+N more") counts workers only.
 - **Removed, badge:** `OrchestraMainRow` and `OrchestraBadge.main`; the badge's `model`, `parentModelRaw` and `parentModelLabel`; the friendly-name lookup (`loadModelFriendlyNames`, `modelFriendlyMap`, `formatModelLabel`, and the `listProviders()` call in `start()`); the main-row branch of `buildOrchestraRows`, and its `tokenUsage` parameter.

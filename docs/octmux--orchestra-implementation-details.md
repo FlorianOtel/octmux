@@ -3,7 +3,7 @@ title: "octmux orchestra consumer contract (v2): cost path, badge over the API, 
 created_at: 2026-06-03--16-50
 created_by: Claude Code (Claude Opus 4.7 1M context)
 updated_by: Claude Code (Claude Haiku 5.5)
-updated_at: 2026-12-19--09-54
+updated_at: 2026-12-19--10-57
 context: >
   Consumer-side reference for the cost display and the orchestra badge in octmux, on the OpenCode v2 backend. Mirrors
   oconona's docs/oconona--provider-contract-details.md (the provider spec) from the other end. Originally written for
