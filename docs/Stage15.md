@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Haiku 5.5)
-updated_at: 2026-12-19--10-57
+updated_at: 2026-12-19--11-00
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -1048,3 +1048,17 @@ event that never arrives.
 - **tsc:** `tsc --noEmit` reports 47 errors before and after, the same list. None is in a touched file.
 - **Build:** `bash scripts/build.sh` succeeded; `dist/octmux` is Mach-O arm64. The build used `BUN=/opt/homebrew/bin/bun`, because `~/.bun/bin/bun` does not exist on this Mac. The binary was not copied to `~/.local/bin`, and no live tmux check was run.
 - **For oconona:** oconona may keep writing `startedAt` and `model` into `metadata.orchestra`. octmux ignores them now.
+
+### 2026-12-19--11-00 — Stage 15.18 — Undo the marked-terminal colon placeholder in table cells
+
+**Implemented by:** Claude Code (Claude Haiku 5.5) — 2026-12-19--11-00
+**Commit(s):** (uncommitted — pending operator commit)
+
+- **Symptom:** a table cell with a colon inside inline code shows the placeholder. `` `notes.txt:1` `` renders as `notes.txt*#COLON|*1`. Plain-text colons in cells are fine, and so are colons in paragraphs.
+- **Cause:** marked-terminal swaps each `:` inside a code span for `*#COLON|*` (`node_modules/marked-terminal/index.js:15-16`, codespan at `:283-289`). It undoes the swap only in its own `transform` (`:65`, `:617-619`), which runs for paragraphs (`:205`) and table bodies (`:247`). octmux's table override in `src/renderer/block-buffer.ts` calls `parser.parseInline` directly (`parseCell`), so the placeholder survives in every table cell.
+- **Fix (`src/renderer/block-buffer.ts`):** a module-level `COLON_REPLACER = "*#COLON|*"` and `undoColon(s)`, which replaces every placeholder with `:`. `parseCell` wraps both return paths, the success result and the catch fallback. That covers the header cells and the body cells.
+- **Tests:** `src/renderer/block-buffer.test.ts` adds "Stage 15.18: colons in header and body cells render literally, no #COLON placeholder". The table has `File:Line` in the header, `` `notes.txt:1` `` and `ok:done` in the body. It asserts the literal colons are present and that no `#COLON` appears.
+- **Known limit:** `:shortcodes:` stay literal in table cells (pre-existing). Emoji and unescape are not applied in table cells; that is out of scope for 15.18 and was not changed.
+- **Verification:** `bun test src/` (with the AppleDouble `._*` files excluded, see below): 838 pass, 1 fail, 839 tests. The one failure is the pre-existing C1.4 fixture `/var/tmp/render-this-as-markdown.md` (missing). The unfiltered `bun test src/` run gives 838 pass, 4 fail, 3 errors, where the extra fail and errors come from the AppleDouble files; the 15.17 baseline unfiltered run was 837 pass, 3 fail, 2 errors. The new test is the +1 pass. `tsc --noEmit` reports 47 errors, the same count as baseline; none is in a changed line. `bash scripts/build.sh` succeeded; `dist/octmux` is Mach-O arm64. The binary is installed at `~/.local/bin/octmux` as a new inode.
+- **Test note:** macOS AppleDouble files (`src/renderer/._block-buffer.ts`, `._block-buffer.test.ts`) were created next to the edited files. Bun collects `._*.test.ts` as tests and reports them as unhandled errors. They are gitignored by `._*` and are not part of this commit.
+- **Runtime probe:** `/tmp/octmux-brain/probe/probe2.ts` inlines its own copy of the table override and does not import the real `block-buffer`, so it cannot test this fix. The unit test above drives the real `BlockBufferRenderer` instead.

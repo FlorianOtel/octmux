@@ -50,6 +50,16 @@ function _setupChalkLevel(): void {
   }
 }
 
+// Stage 15.18 — marked-terminal replaces each `:` inside inline code with this
+// placeholder (marked-terminal index.js:15-16, :283-289) and undoes it only in its
+// paragraph and table-body transforms. octmux's table override calls
+// parser.parseInline directly, so the placeholder would leak into table cells.
+const COLON_REPLACER = "*#COLON|*";
+
+function undoColon(s: string): string {
+  return s.split(COLON_REPLACER).join(":");
+}
+
 function _makeMarkedInstance(getWidth: () => number): Marked {
   const m = new Marked();
   // NB: chalk.level MUST be set BEFORE markedTerminal({...}) is called.
@@ -102,9 +112,9 @@ function _makeMarkedInstance(getWidth: () => number): Marked {
         const parseCell = (cell: any): string => {
           try {
             const result = parser.parseInline(cell.tokens ?? []);
-            return typeof result === "string" ? result : String(result ?? "");
+            return undoColon(typeof result === "string" ? result : String(result ?? ""));
           } catch (e) {
-            return typeof cell.text === "string" ? cell.text : String(cell.text ?? "");
+            return undoColon(typeof cell.text === "string" ? cell.text : String(cell.text ?? ""));
           }
         };
         const natural = naturalWidths(token.header, token.rows, parseCell);

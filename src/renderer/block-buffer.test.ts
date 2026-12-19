@@ -706,6 +706,33 @@ describe("BlockBufferRenderer", () => {
       expect(xLines).toBeGreaterThanOrEqual(2);
     });
 
+    test("Stage 15.18: colons in header and body cells render literally, no #COLON placeholder", () => {
+      const renderer = new BlockBufferRenderer(new Visibility());
+      const partID = "table-colon-cells";
+
+      // marked-terminal swaps each colon inside inline code for a placeholder and only
+      // undoes it in paragraph and table-body transforms. The octmux table override must
+      // undo it in both header and body cells. Note: `:shortcodes:` stay literal in table
+      // cells (pre-existing; emoji is not applied in cells, out of scope for 15.18).
+      const tableMarkdown = `| File:Line | Notes |
+|-----------|-------|
+| \`notes.txt:1\` | ok:done |`;
+
+      renderer.setWidth(120);
+      renderer.beginBlock(partID, "text");
+      renderer.appendToBlock(partID, tableMarkdown);
+      renderer.endBlock(partID, "ok");
+
+      const plain = renderer.getCommitted()
+        .map(l => l.ansi)
+        .join("\n")
+        .replace(/\x1b\[[0-9;]*m/g, "");
+      expect(plain).not.toContain("#COLON");
+      expect(plain).toContain("File:Line");       // header cell
+      expect(plain).toContain("notes.txt:1");     // body cell, inline code
+      expect(plain).toContain("ok:done");         // body cell, plain text
+    });
+
     test("content preservation at width 120 also preserves long token without truncation", () => {
       const renderer = new BlockBufferRenderer(new Visibility());
       const partID = "table-content-preservation-120";
