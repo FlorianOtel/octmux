@@ -55,7 +55,10 @@ function subagentRow(
   );
 }
 
-/** Most orchestra rows drawn under the status line (the main row counts as one). The rest show as "+N more". */
+/**
+ * Most orchestra worker rows drawn under the status line. The cap counts workers only; the rest show as "+N more".
+ * Rule: the expanded rows are for Brain's subagents only, never the harness/Brain session.
+ */
 const ORCHESTRA_ROW_CAP = 5;
 
 /**
@@ -74,25 +77,11 @@ function orchestraRow(key: string, role: string, spinnerActive: boolean, spinner
 }
 
 /**
- * The orchestra rows of a badge, in order: the main row (role "main", the harness session), then the running workers.
- * The main row's context figures come from the status line's token usage. Each worker's context comes from its own
- * figures (`used`, `limit`), and its cost is never shown.
+ * The orchestra rows of a badge, in order: one row per running subagent worker of Brain. The harness session has no
+ * row. Each worker's context comes from its own figures (`used`, `limit`), and its cost is never shown.
  */
-function buildOrchestraRows(
-  badge: NonNullable<OrchestraBadge>,
-  tokenUsage: { used: number; contextWindow: number } | null,
-  spinnerFrame: number,
-  now: number,
-) {
-  const mainRow = orchestraRow("main", "main", isRecentlyActive(badge.lastActivityAt), spinnerFrame, {
-    model: badge.model ?? null,
-    activity: badge.main.activity,
-    used: tokenUsage?.used,
-    limit: tokenUsage?.contextWindow,
-    startedAt: badge.main.startedAt,
-    tokens: badge.main.tokens,
-  }, now);
-  const workerRows = badge.workers.map((worker) =>
+function buildOrchestraRows(badge: NonNullable<OrchestraBadge>, spinnerFrame: number, now: number) {
+  return badge.workers.map((worker) =>
     orchestraRow(worker.sessionID, worker.role, isRecentlyActive(worker.lastActivityAt), spinnerFrame, {
       model: worker.model,
       activity: worker.activity,
@@ -102,7 +91,6 @@ function buildOrchestraRows(
       tokens: worker.tokens,
     }, now),
   );
-  return [mainRow, ...workerRows];
 }
 
 /**
@@ -168,7 +156,7 @@ export function StatusLine({
     sseHealthBadge = <Text color="yellow"> | SSE silent</Text>;
   }
 
-  const orchestraRowList = orchestraBadge ? buildOrchestraRows(orchestraBadge, tokenUsage, spinnerFrame, Date.now()) : [];
+  const orchestraRowList = orchestraBadge ? buildOrchestraRows(orchestraBadge, spinnerFrame, Date.now()) : [];
 
   // Full status line with downward-stacked orchestra rows
 return (
@@ -190,7 +178,7 @@ return (
         {isCompacting && <Text color="yellow"> · compacting…</Text>}
       </Text>
 
-      {/* Orchestra rows (Stage 15.15): the main row, then the running workers. Capped at five, then "+N more". */}
+      {/* Orchestra rows (Stage 15.15): the running subagent workers only. Capped at five, then "+N more". */}
       {orchestraRowList.slice(0, ORCHESTRA_ROW_CAP)}
       {orchestraRowList.length > ORCHESTRA_ROW_CAP && (
         <Text color="#d3869b" dimColor>{`+${orchestraRowList.length - ORCHESTRA_ROW_CAP} more`}</Text>

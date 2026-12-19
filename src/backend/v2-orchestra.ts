@@ -15,7 +15,6 @@
  *     "updatedAt": <epoch ms of this write>,
  *     "parserWarnings": [{ "code": "...", "message": "..." }],   // optional
  *     "outcome": "pass" | "fix-loop" | "block" | "abandoned",     // optional, on the final write
- *     "startedAt": <epoch ms of the run start>,                  // optional (Stage 15.15)
  *     "workers": [ WorkerInfo, ... ]                              // optional (Stage 15.15), see parseWorker
  *   } }
  *
@@ -52,12 +51,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * well-formed, fresh entry is present. An inactive entry is returned with `active: false`.
  *
  * @param metadata The session's `metadata` object (`SessionInfo.metadata`), if any.
- * @param model    The model bound to the session, for the parent row label.
  * @param now      Current time in epoch ms (injectable for tests).
  */
 export function parseOrchestraMetadata(
   metadata: unknown,
-  model: { providerID: string; id: string } | undefined,
   now: number = Date.now(),
 ): OrchestraState | null {
   if (!isRecord(metadata)) return null;
@@ -84,9 +81,7 @@ export function parseOrchestraMetadata(
     mode: entry.mode,
     title: (entry.title.trim() || fallbackTitle).slice(0, 48),
     parserWarnings,
-    ...(model ? { model } : {}),
     ...(typeof entry.outcome === "string" && entry.outcome !== "" ? { outcome: entry.outcome } : {}),
-    ...(isFiniteNumber(entry.startedAt) ? { startedAt: entry.startedAt } : {}),
     ...(workers !== undefined ? { workers } : {}),
   };
 }

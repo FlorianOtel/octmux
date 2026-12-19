@@ -192,17 +192,6 @@ function jsonResponse(body: unknown): Response {
  * - `model` keeps only `providerID` and `id`. The v2 `variant` is dropped, as `SessionRecord` has no field for it.
  * - `title` falls back to `""`, because the v2 type marks `title` optional.
  */
-/**
- * A session's cumulative tokens: input, output, cache read and cache write, summed (Stage 15.15, B2).
- * `undefined` unless all four parts are finite numbers, so a partial usage record does not read as a total.
- */
-function cumulativeTokens(tokens: SessionInfo["tokens"] | undefined): number | undefined {
-  if (!tokens || !tokens.cache) return undefined;
-  const parts: unknown[] = [tokens.input, tokens.output, tokens.cache.read, tokens.cache.write];
-  if (!parts.every((part): part is number => typeof part === "number" && Number.isFinite(part))) return undefined;
-  return (parts as number[]).reduce((sum, part) => sum + part, 0);
-}
-
 /** Reshapes one v2 session record into the id, parent and cost the running-cost walk reads (src/backend/v2-cost.ts). */
 function toCostNode(info: SessionInfo): CostNode {
   return {
@@ -898,40 +887,7 @@ export class V2Backend implements Backend {
     if (!outcome.ok) return null;
     const info = outcome.value;
     if (info.parentID !== undefined && info.parentID !== null) return null;
-    const model = info.model ? { providerID: info.model.providerID, id: info.model.id } : undefined;
-    const state = parseOrchestraMetadata(info.metadata, model);
-    if (state === null || !state.active) return state;
-
-    // Stage 15.15 (B2): the main row's cumulative tokens and latest tool step. Read only while the run is active,
-    // so a finished run costs no extra call.
-    const latestTool = await this.fetchLatestTool(sessionID).catch(() => undefined);
-    const tokens = cumulativeTokens(info.tokens);
-    return {
-      ...state,
-      ...(tokens !== undefined ? { tokens } : {}),
-      ...(latestTool !== undefined ? { latestTool } : {}),
-    };
-  }
-
-  /**
-   * The last tool item of the newest assistant message (name and input), or `undefined` when there is none or the
-   * read fails. One call (`order: "desc"`, `limit: 1`), not a full message walk. NOT part of the `Backend` seam.
-   */
-  private async fetchLatestTool(sessionID: string): Promise<{ name: string; input: Record<string, unknown> } | undefined> {
-    const outcome = await attempt(() =>
-      this.client.message.list({ sessionID, type: "assistant", order: "desc", limit: 1 }),
-    );
-    if (!outcome.ok) return undefined;
-    const newest = outcome.value?.data?.[0];
-    if (newest === undefined || newest.type !== "assistant") return undefined;
-    for (let i = newest.content.length - 1; i >= 0; i--) {
-      const item = newest.content[i];
-      if (item.type !== "tool") continue;
-      const input: unknown = (item.state as { input?: unknown }).input;
-      const plain = typeof input === "object" && input !== null && !Array.isArray(input);
-      return { name: item.name, input: plain ? (input as Record<string, unknown>) : {} };
-    }
-    return undefined;
+    return parseOrchestraMetadata(info.metadata);
   }
 
   /**

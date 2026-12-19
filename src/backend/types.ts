@@ -446,7 +446,8 @@ export type WorkerInfo = {
 
 /**
  * Protocol-neutral orchestra run state, the input of the status-line badge (src/orchestra-watch.ts).
- * Worker rows come from `workers` (oconona's `metadata.orchestra.workers`), not from the event stream.
+ * Rows are Brain's subagents only, read from `workers` (oconona's `metadata.orchestra.workers`). The harness
+ * session has no row of its own, so the state carries nothing for it.
  */
 export type OrchestraState = {
   /** True while the run is in flight. The badge is shown only then. */
@@ -456,16 +457,8 @@ export type OrchestraState = {
   title: string;
   /** oconona telemetry parser warnings; shown as " !" on the badge. */
   parserWarnings: Array<{ code: string; message: string }>;
-  /** The model bound to the harness session, for the parent row label. */
-  model?: { providerID: string; id: string };
   /** How a finished run ended ("pass", "fix-loop", "block", "abandoned"), when the backend reports it. */
   outcome?: string;
-  /** Epoch ms when the run started (`metadata.orchestra.startedAt`). Drives the main row's elapsed time. */
-  startedAt?: number;
-  /** The run's workers (all descendants, see WorkerInfo). Absent when oconona does not publish the list. */
+  /** The run's subagent workers (all descendants, see WorkerInfo). Absent when oconona does not publish the list. */
   workers?: WorkerInfo[];
-  /** Cumulative tokens of the harness session (input + output + cache read + cache write). Set by V2Backend while active. */
-  tokens?: number;
-  /** The newest assistant message's last tool item, for the main row's activity. Set by V2Backend while active. */
-  latestTool?: { name: string; input: Record<string, unknown> };
 };

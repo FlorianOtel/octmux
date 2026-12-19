@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { OrchestraWatcher, activityForTool, type OrchestraBadge } from "./orchestra-watch.ts";
 import type { Backend, OrchestraState, WorkerInfo } from "./backend/types.ts";
 
-// Stage 15.15 (B2): the badge's rows come from the run state (`metadata.orchestra`: the workers list, startedAt,
-// the harness tokens and latest tool step). These tests feed the state in and never call the notifySubagent* methods.
+// Stage 15.15 (B2): the badge's rows come from the run state (`metadata.orchestra`: the workers list). Rows are
+// Brain's subagents only. These tests feed the state in and never call the notifySubagent* methods.
 // Synthetic IDs only.
 
 type State = Awaited<ReturnType<Backend["getOrchestraState"]>>;
@@ -32,7 +32,6 @@ const ACTIVE: NonNullable<State> = {
   mode: "brain",
   title: "orchestra full - task",
   parserWarnings: [],
-  model: { providerID: "amazon-bedrock-eu", id: "claude-opus-5-5" },
 };
 
 /** A backend whose state per session can be changed between refreshes. Limits: 1M for the 5.x IDs, 200K otherwise. */
@@ -73,7 +72,7 @@ function badgeOf(w: OrchestraWatcher): NonNullable<OrchestraBadge> {
   return badge;
 }
 
-describe("activityForTool (the main row's activity, as oconona synthesises it)", () => {
+describe("activityForTool (the tool activity text, as oconona synthesises it)", () => {
   test("reads, edits, shell, search and dispatch name the file or command", () => {
     expect(activityForTool("read", { filePath: "/x/y/oc-db.py" })).toBe("Reading oc-db.py");
     expect(activityForTool("edit", { file_path: "/x/app.ts" })).toBe("Editing app.ts");
@@ -115,22 +114,15 @@ describe("activityForTool (the main row's activity, as oconona synthesises it)",
 });
 
 describe("OrchestraWatcher badge rows from the run state", () => {
-  test("the badge has a main row from the harness state, and one row per running worker", async () => {
+  test("the badge has one row per running worker and no row for the harness session", async () => {
     const { backend, states } = backendWith({
-      ses_a: {
-        ...ACTIVE,
-        startedAt: NOW - 10 * 60_000,
-        tokens: 206_000,
-        latestTool: { name: "subagent", input: { agent: "planner" } },
-        workers: [worker()],
-      },
+      ses_a: { ...ACTIVE, workers: [worker()] },
     });
     const w = new OrchestraWatcher(backend);
     await openSession(w, "ses_a");
     const badge = badgeOf(w);
     expect(badge.mode).toBe("brain");
-    expect(badge.model).toEqual({ providerID: "amazon-bedrock-eu", id: "claude-opus-5-5" });
-    expect(badge.main).toEqual({ activity: "Dispatching planner", startedAt: NOW - 10 * 60_000, tokens: 206_000 });
+    expect(Object.keys(badge).sort()).toEqual(["lastActivityAt", "mode", "parserWarnings", "title", "workers"]);
     expect(badge.workers).toHaveLength(1);
     expect(badge.workers[0]).toMatchObject({
       sessionID: "ses_worker_1",
@@ -212,12 +204,11 @@ describe("OrchestraWatcher badge rows from the run state", () => {
     expect(badgeOf(w).workers).toEqual([]);
   });
 
-  test("a state with no workers list shows the main row only", async () => {
+  test("a state with no workers list gives a badge with no rows", async () => {
     const { backend } = backendWith({ ses_a: { ...ACTIVE } });
     const w = new OrchestraWatcher(backend);
     await openSession(w, "ses_a");
     expect(badgeOf(w).workers).toEqual([]);
-    expect(badgeOf(w).main).toEqual({});
   });
 });
 
@@ -247,7 +238,7 @@ describe("OrchestraWatcher change detection", () => {
     expect(badgeOf(w).workers[0].activity).toBe("Editing app.ts");
   });
 
-  test("notifyParentActivity bumps the main row's timestamp and emits a new object", async () => {
+  test("notifyParentActivity bumps the top-level timestamp and emits a new object", async () => {
     const { backend } = backendWith({ ses_a: { ...ACTIVE } });
     const w = new OrchestraWatcher(backend);
     await openSession(w, "ses_a");
@@ -261,15 +252,6 @@ describe("OrchestraWatcher change detection", () => {
 });
 
 describe("OrchestraWatcher.refresh (backend-driven state)", () => {
-  test("builds the badge from the backend state, with the display name for the parent label", async () => {
-    const { backend } = backendWith({ ses_a: { ...ACTIVE, model: { providerID: "sohoai", id: "glm-5.3-flash" } } });
-    const w = new OrchestraWatcher(backend);
-    await openSession(w, "ses_a");
-    const badge = badgeOf(w);
-    expect(badge.title).toBe("orchestra full - task");
-    expect(badge.parentModelRaw).toBe("sohoai/glm-5.3-flash");
-  });
-
   test("a result for a session the REPL has left is dropped", async () => {
     let release!: (s: State) => void;
     const { backend } = backendWith({});

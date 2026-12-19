@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Haiku 5.5)
-updated_at: 2026-12-18--22-37
+updated_at: 2026-12-19--09-54
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -1034,3 +1034,17 @@ event that never arrives.
 - **Fix (`src/octmux-config.ts`):** `unmapServerDirectory` is the inverse of `mapServerDirectory`: the moved server path maps back to the local folder through `server.directoryMap`, with the same whole-segment, longest-prefix rule.
 - **Fix (`src/app.tsx`, `src/index.tsx`):** on `session.moved` the badge follows the mapped folder. With `server.directory` set, or with no `directoryMap` prefix matching, it keeps its folder. A session switch or `/new` restores the launch folder.
 - **Tests:** `setCwd` (next run uses the new `--cwd`, immediate re-render, same directory is a no-op, `undefined` restores); `unmapServerDirectory` (match, no match, segment boundary, longest prefix, inverse of `mapServerDirectory`).
+
+### 2026-12-19--09-52 — Stage 15.17 — Remove the orchestra main row; subagent rows only
+
+**Implemented by:** Claude Code (Claude Haiku 5.5) — 2026-12-19--09-52
+**Commit(s):** (uncommitted — pending operator commit)
+
+- **Rule:** the expanded orchestra rows are for Brain's subagents only, never the harness/Brain session. The badge has no "main" row. The cap (five rows, then "+N more") counts workers only.
+- **Removed, badge:** `OrchestraMainRow` and `OrchestraBadge.main`; the badge's `model`, `parentModelRaw` and `parentModelLabel`; the friendly-name lookup (`loadModelFriendlyNames`, `modelFriendlyMap`, `formatModelLabel`, and the `listProviders()` call in `start()`); the main-row branch of `buildOrchestraRows`, and its `tokenUsage` parameter.
+- **Removed, run state:** `OrchestraState.model`, `OrchestraState.tokens`, `OrchestraState.latestTool` and the top-level `OrchestraState.startedAt`. With them go the `model` parameter of `parseOrchestraMetadata`, the top-level `startedAt` read, `cumulativeTokens` and `fetchLatestTool` in `V2Backend.getOrchestraState` (one `message.list` call per poll is gone), and the `model` local there.
+- **Kept:** `WorkerInfo.*` (including its `startedAt`), `OrchestraRowFields.*`, the worker row format, the badge text, `SessionRecord.model`, `notifyParentActivity` and `lastActivityAt`. `notifyParentActivity` still sets the top-level timestamp, but no row reads it; `app.tsx` is unchanged. `activityForTool` has no production caller now and is kept with its tests.
+- **Tests:** `bun test src/`, before: 841 pass, 3 fail, 2 errors (844 tests). After: 837 pass, 3 fail, 2 errors (840 tests). The failures and errors are the same pre-existing ones: the C1.4 fixture `/var/tmp/render-this-as-markdown.md` is missing, and unhandled macOS `._*` AppleDouble files sit in the NFS tree. Removed tests: the top-level `startedAt`, the active-run tokens and latest tool, the parent label, the main-row-first render, and the no-workers main-row render. Added: "workers render and no main row appears". The cap test now checks workers only: five shown, the sixth hidden, "+1 more".
+- **tsc:** `tsc --noEmit` reports 47 errors before and after, the same list. None is in a touched file.
+- **Build:** `bash scripts/build.sh` succeeded; `dist/octmux` is Mach-O arm64. The build used `BUN=/opt/homebrew/bin/bun`, because `~/.bun/bin/bun` does not exist on this Mac. The binary was not copied to `~/.local/bin`, and no live tmux check was run.
+- **For oconona:** oconona may keep writing `startedAt` and `model` into `metadata.orchestra`. octmux ignores them now.

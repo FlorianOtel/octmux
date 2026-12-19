@@ -2,8 +2,8 @@
 title: "octmux orchestra consumer contract (v2): cost path, badge over the API, subagent rows, fragility analysis"
 created_at: 2026-06-03--16-50
 created_by: Claude Code (Claude Opus 4.7 1M context)
-updated_by: Claude Code (Haiku 5.5 via /brain Actor)
-updated_at: 2026-12-18--22-34
+updated_by: Claude Code (Claude Haiku 5.5)
+updated_at: 2026-12-19--09-54
 context: >
   Consumer-side reference for the cost display and the orchestra badge in octmux, on the OpenCode v2 backend. Mirrors
   oconona's docs/oconona--provider-contract-details.md (the provider spec) from the other end. Originally written for
@@ -86,7 +86,7 @@ Consumer-irrelevant oconona features (no octmux change): the anthropic model pro
 
 oconona publishes the run state on the harness session's `metadata.orchestra` (contract in
 `src/backend/v2-orchestra.ts`): `version`, `mode` (`brain` | `duo`), `title`, `active`, `updatedAt` (epoch ms), optional
-`parserWarnings` and `outcome` (on the final write), and optional `model`.
+`parserWarnings` and `outcome` (on the final write).
 
 - `active` must be `true` for a badge. The final `active: false` write ends it.
 - `updatedAt` older than 24 h is ignored (stale-after-crash guard). A non-boolean `active`, or a malformed `mode` or
@@ -103,8 +103,8 @@ oconona publishes the run state on the harness session's `metadata.orchestra` (c
 3. `toBadge(state)` builds the badge only while `state.active`. `_updateBadge` emits `changed`, which `app.tsx` stores.
 4. `trackRunEnd` emits `run-ended` (mode, `parserWarnings`, `outcome`) on the active → inactive transition of the
    REPL's own session. `app.tsx` commits it as a one-line notice.
-5. The parent row's model label comes from `state.model` with the server's provider names (`listProviders()`,
-   Stage 15.4). The `opencode.json` read is gone.
+5. No row is drawn for the harness session, so its model is not read and no provider-name lookup runs (`listProviders()`
+   was used only for the removed parent label, Stage 15.17). The `opencode.json` read is gone.
 
 ### Parser warnings
 
@@ -122,8 +122,9 @@ oconona publishes the run state on the harness session's `metadata.orchestra` (c
 
 **The orchestra badge no longer draws its rows from the subagent events below.** A v2 `subagent` call ends at once, so the event-driven row ended at once too. The rows now come from the harness session's `metadata.orchestra.workers`, which oconona v8.10.0 publishes (contract: oconona `docs/oconona--provider-contract-details.md` §v8.10.0).
 
-- **Source.** `src/backend/v2-orchestra.ts` parses `workers` defensively (malformed entries are dropped; other fields get defaults), and `startedAt` is read with the rest of the state. `src/orchestra-watch.ts` reads the state on each poll and builds one row per running worker, plus a "main" row for the orchestrator (the `OrchestraBadge.main` and `OrchestraBadge.workers` fields). The poll is 2 s while a run badge shows, 5 s when idle.
-- **Row.** `<role, padded to 16> <provider/short model> · <activity> · ctx <used>/<limit> (<pct>%) · <elapsed> · <tokens> tok`, with no cost. Formatting is in `src/components/StatusLine.tsx` and `src/utils/formatters.ts`. Five rows, then "+N more".
+- **Source.** `src/backend/v2-orchestra.ts` parses `workers` defensively (malformed entries are dropped; other fields get defaults). `src/orchestra-watch.ts` reads the state on each poll and builds one row per running worker (`OrchestraBadge.workers`). The poll is 2 s while a run badge shows, 5 s when idle.
+- **Subagents only.** The expanded rows are for Brain's subagents only, never the harness/Brain session. The badge has no row for the harness, and the state does not carry its model, cumulative tokens, latest tool step or top-level `startedAt` (all removed in Stage 15.17).
+- **Row.** `<role, padded to 16> <provider/short model> · <activity> · ctx <used>/<limit> (<pct>%) · <elapsed> · <tokens> tok`, with no cost. Formatting is in `src/components/StatusLine.tsx` and `src/utils/formatters.ts`. Five worker rows, then "+N more" (the cap counts workers only).
 - **Σ$.** The running cost is the session's own cost plus every descendant's, from the server's session tree (`src/backend/v2-cost.ts`, `RunningCostWalk`). The walk is `parentID`-based, with a depth bound of 6, a cycle guard, keep-last on failure, and listings reused for 3 s. It does not depend on the `workers` list.
 - **Inert.** `notifySubagentStarted/Ended` remain in `orchestra-watch.ts` but are not called on the orchestra path. `subagent-rows.ts` does not depend on them.
 - **Known limit.** A worker that starts and ends inside one 3 s publisher tick never appears in `workers`, so it gets no row. Its cost still counts in Σ$.
@@ -211,13 +212,13 @@ When `orchestraBadge === null`, no badge renders.
 
 ### Activity indicator
 
-Each subagent row, and the mode row for the parent (harness) session, displays a glyph that rotates or freezes based on recent activity. The signal is binary: rotation when activity has been observed within the last 120 seconds, otherwise a halted frame that serves as a wedge indicator.
+Each subagent row displays a glyph that rotates or freezes based on recent activity. The signal is binary: rotation when activity has been observed within the last 120 seconds, otherwise a halted frame that serves as a wedge indicator.
 
 **Glyph set:** `SPINNER_GLYPHS = ['◐', '◓', '◑', '◒']` (circle-quadrant family, matching the parent CC role indicators `◒ tools` / `◓ generating`). The active frame is selected by an app-level `spinnerFrame` integer state incremented every 250 ms by a `useEffect`-scoped `setInterval`.
 
 **Colour:** `ACTIVE_GREEN = '#1dde00'`, uniform for both rotating and frozen states.
 
-**Parent (harness) row:** `lastActivityAt` is bumped by `OrchestraWatcher.notifyParentActivity(ts)`, called from `applyReplEvents` in `src/app.tsx` whenever an SSE `block-start` or `block-delta` event arrives with parent role `text`, `thinking`, `tool-call`, or `tool-result`. The update is a direct mutation on `this.badge.lastActivityAt` plus an emit; React's same-reference bailout suppresses a re-render storm under the parent's chunked streaming.
+**Parent (harness) row: removed (Stage 15.17).** No row reads the harness activity any more. `OrchestraWatcher.notifyParentActivity(ts)` is still called from `applyReplEvents` in `src/app.tsx` and still sets the top-level `lastActivityAt`, but nothing renders from it. Both are kept so the caller compiles.
 
 **Subagent rows:** `lastActivityAt` is bumped by `OrchestraWatcher.notifySubagentActivity(sessionID, ts)`, called from `applyReplEvents` when a `subagent-activity` ReplEvent arrives. That event is emitted by `filterEvent` on every global-stream `session.updated` whose `info.id` is in `trackedChildSessions`. After the in-place mutation the watcher replaces `this.badge` with a shallow clone so the emit produces a new top-level reference and React re-renders.
 
@@ -227,7 +228,7 @@ Each subagent row, and the mode row for the parent (harness) session, displays a
 
 ### File:line reference
 
-`src/components/StatusLine.tsx:80–150` — downward-stack layout with mode row, subagent rows, overflow counter, glyph rendering and spinner advance.
+`src/components/StatusLine.tsx:79–93` (`buildOrchestraRows`, worker rows only), `:181–185` (worker row cap at five, then "+N more"). Layout, glyph rendering and spinner advance are in the same file.
 
 ---
 

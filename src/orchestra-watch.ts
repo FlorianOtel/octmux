@@ -24,25 +24,12 @@ export type OrchestraWorkerRow = {
   lastActivityAt: number;
 };
 
-/** The main row: the harness (orchestrator) session. Its context figures come from the status line's token usage. */
-export type OrchestraMainRow = {
-  /** Activity of the harness's newest tool step, synthesised as oconona does (`activityForTool`). */
-  activity?: string;
-  startedAt?: number;
-  /** Cumulative tokens of the harness session. */
-  tokens?: number;
-};
-
 export type OrchestraBadge = {
   mode: "brain" | "duo";
   title: string;
-  parentModelRaw?: string;
-  parentModelLabel?: string;
-  /** The harness session's model, for the main row. */
-  model?: { providerID: string; id: string };
+  /** Top-level timestamp. No row reads it since the harness row was removed (see `notifyParentActivity`). */
   lastActivityAt: number;
-  main: OrchestraMainRow;
-  /** Running workers, in the order oconona lists them. */
+  /** Running subagent workers of Brain, in the order oconona lists them. The harness session has no row. */
   workers: OrchestraWorkerRow[];
   parserWarnings?: Array<{ code: string; message: string }>;
 } | null;
@@ -111,8 +98,9 @@ export function shellActivityText(command: string): string {
 }
 
 /**
- * Activity text for one tool step, from its name and input. The same rules as oconona's `activityFor`, so the main
- * row and the worker rows read alike. Only the input's path, command, pattern, agent, URL or skill name is read.
+ * Activity text for one tool step, from its name and input. The same rules as oconona's `activityFor`. Only the
+ * input's path, command, pattern, agent, URL or skill name is read. No production caller since the harness row was
+ * removed; kept with its tests as the oconona-parity reference.
  */
 export function activityForTool(name: string, input: Record<string, unknown>): string {
   const file = firstString(input.filePath, input.file_path, input.path, input.file);
@@ -169,7 +157,10 @@ export function activityForTool(name: string, input: Record<string, unknown>): s
  *
  * The run state comes from the backend (`Backend.getOrchestraState`): over the API on v2 (the session's
  * `metadata.orchestra`, including the worker list), from oconona's sidecar files on v1 (legacy, same-host only).
- * The badge's rows (the main row and the worker rows) are rebuilt from that state on every poll.
+ * The badge's rows are rebuilt from that state on every poll.
+ *
+ * Rule: the expanded rows are for Brain's subagents only, never the harness/Brain session. The badge has no row
+ * for the harness itself.
  */
 export class OrchestraWatcher extends EventEmitter {
   private backend: Backend;
@@ -177,7 +168,6 @@ export class OrchestraWatcher extends EventEmitter {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
   private lastSessionIDInput: string | null = null;
-  private modelFriendlyMap: Map<string, string> = new Map();    // "provider/modelId" → display name (parent row only)
   // Guards against overlapping refreshes (a slow read and the next poll tick).
   private refreshInFlight = false;
   // The session whose run was last seen active. An inactive state for that same session is the end
@@ -190,10 +180,9 @@ export class OrchestraWatcher extends EventEmitter {
   }
 
   /**
-   * Start tracking: load the model display names once, read the state now, then keep polling (see `schedulePoll`).
+   * Start tracking: read the state now, then keep polling (see `schedulePoll`).
    */
   start(): void {
-    void this.loadModelFriendlyNames();
     void this.refresh();
     this.schedulePoll();
   }
@@ -212,37 +201,6 @@ export class OrchestraWatcher extends EventEmitter {
   }
 
   /**
-   * Load model display names from the server's model catalog (`Backend.listProviders`), keyed
-   * "providerID/modelID". Used only for the badge's parent label. Errors leave the map empty,
-   * and the label then shows the raw model id.
-   */
-  private async loadModelFriendlyNames(): Promise<void> {
-    try {
-      const catalog = (await this.backend.listProviders()).data;
-      for (const provider of catalog?.all ?? []) {
-        for (const [modelKey, model] of Object.entries(provider.models)) {
-          if (model.name) this.modelFriendlyMap.set(`${provider.id}/${modelKey}`, model.name);
-        }
-      }
-      // A badge already shown gets its label re-derived on the next refresh.
-      void this.refresh();
-    } catch {
-      // No names: the label falls back to the raw model id.
-    }
-  }
-
-  /**
-   * Format a raw "provider/model" string into the parent label "[provider/display name]".
-   */
-  private formatModelLabel(raw?: string): string {
-    if (!raw) return "";
-    const parts = raw.split("/");
-    const providerPart = parts[0];
-    const friendly = this.modelFriendlyMap.get(raw) ?? parts.slice(1).join("/") ?? raw;
-    return `[${providerPart}/${friendly}]`;
-  }
-
-  /**
    * Set the REPL's session and re-read the state for it. Non-blocking.
    */
   setOcSessionID(sessionID: string): void {
@@ -252,7 +210,7 @@ export class OrchestraWatcher extends EventEmitter {
   }
 
   /**
-   * Re-read the orchestra state from the backend and rebuild the badge (main row and worker rows).
+   * Re-read the orchestra state from the backend and rebuild the badge (the worker rows).
    */
   async refresh(): Promise<void> {
     const sessionID = this.lastSessionIDInput;
@@ -295,12 +253,12 @@ export class OrchestraWatcher extends EventEmitter {
   }
 
   /**
-   * Builds the badge from an active run's state (Stage 15.15, B2). The workers are the running entries of
-   * `state.workers`. Each one's context window comes from `getContextWindow` (cached per model, never throws).
+   * Builds the badge from an active run's state (Stage 15.15, B2). The rows are the running entries of
+   * `state.workers`, Brain's subagents only. Each one's context window comes from `getContextWindow`
+   * (cached per model, never throws).
    */
   private async toBadge(state: OrchestraState): Promise<NonNullable<OrchestraBadge>> {
     const now = Date.now();
-    const parentModelRaw = state.model ? `${state.model.providerID}/${state.model.id}` : undefined;
     const running = (state.workers ?? []).filter((w) => w.state === "running");
     const workers: OrchestraWorkerRow[] = await Promise.all(
       running.map(async (w) => ({
@@ -315,20 +273,10 @@ export class OrchestraWatcher extends EventEmitter {
         lastActivityAt: now,
       })),
     );
-    const latest = state.latestTool;
-    const main: OrchestraMainRow = {
-      ...(latest !== undefined ? { activity: activityForTool(latest.name, latest.input) } : {}),
-      ...(state.startedAt !== undefined ? { startedAt: state.startedAt } : {}),
-      ...(state.tokens !== undefined ? { tokens: state.tokens } : {}),
-    };
     return {
       mode: state.mode,
       title: state.title,
       lastActivityAt: now,
-      ...(state.model ? { model: state.model } : {}),
-      parentModelRaw,
-      parentModelLabel: this.formatModelLabel(parentModelRaw),
-      main,
       workers,
       parserWarnings: state.parserWarnings,
     };
@@ -392,8 +340,9 @@ export class OrchestraWatcher extends EventEmitter {
   }
 
   /**
-   * Bump the parent (harness) row's activity timestamp. Direct mutation +
-   * emit (bypasses JSON.stringify diff in _updateBadge).
+   * Bumps the top-level `lastActivityAt` and emits. No row reads it since the harness row was removed: the
+   * expanded rows are Brain's subagents only, and their own timestamps come from `toBadge`. Kept, not removed,
+   * so the caller in app.tsx still compiles.
    */
   notifyParentActivity(ts: number): void {
     if (this.badge) {

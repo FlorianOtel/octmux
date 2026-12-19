@@ -1,6 +1,6 @@
 /**
  * Tests for the subagent and orchestra rows of the status line (src/components/StatusLine.tsx): the plain rows of
- * Stage 15.11, and the orchestra rows of Stage 15.15 (main row plus running workers, final format).
+ * Stage 15.11, and the orchestra rows of Stage 15.15 (running subagent workers only, final format).
  *
  * StatusLine has no hooks, so it is called as a function and its element tree is walked for the text it renders.
  */
@@ -78,8 +78,6 @@ function badge(overrides: Partial<NonNullable<OrchestraBadge>> = {}): NonNullabl
     mode: "brain",
     title: "run",
     lastActivityAt: NOW,
-    model: { providerID: "amazon-bedrock-eu", id: "claude-opus-5-5" },
-    main: {},
     workers: [],
     ...overrides,
   };
@@ -114,24 +112,18 @@ describe("status line orchestra rows (Stage 15.15, final format)", () => {
     );
   });
 
-  test("the main row comes first, with role main, the harness model and its context from the token usage", () => {
+  test("workers render and no main row appears", () => {
     const text = renderedStrings(StatusLine(props({
-      tokenUsage: { used: 130_700, contextWindow: 1_000_000 },
-      orchestraBadge: badge({
-        main: { activity: "Dispatching planner", startedAt: Date.now() - 600_000, tokens: 1_800_000 },
-        workers: [worker("ses_w", "planner")],
-      }),
-    }))).join("");
-    const mainAt = text.indexOf("main ");
-    const workerAt = text.indexOf("planner ");
-    expect(mainAt).toBeGreaterThan(-1);
-    expect(workerAt).toBeGreaterThan(mainAt);
-    expect(text).toContain("◐ main             amazon-bedrock-eu/Opus 5.5 · Dispatching planner · ctx 130.7K/1M (13%) · 10m 00s · 1.8m tok");
+      orchestraBadge: badge({ workers: [worker("ses_w", "planner"), worker("ses_x", "explore")] }),
+    }))).join("|");
+    expect(text).toContain("planner ");
+    expect(text).toContain("explore ");
+    expect(text).not.toContain("main ");
   });
 
   test("a missing part is left out with its separator, so no dangling separator appears", () => {
     const text = renderedStrings(StatusLine(props({
-      orchestraBadge: badge({ model: undefined, main: {}, workers: [worker("ses_w", "explore", { model: null, activity: undefined, used: undefined, limit: undefined, startedAt: undefined, tokens: undefined })] }),
+      orchestraBadge: badge({ workers: [worker("ses_w", "explore", { model: null, activity: undefined, used: undefined, limit: undefined, startedAt: undefined, tokens: undefined })] }),
     }))).join("");
     expect(text).toContain("◐ explore          Working…");
     const rowStart = text.indexOf("◐ explore");
@@ -149,17 +141,12 @@ describe("status line orchestra rows (Stage 15.15, final format)", () => {
     expect(text.slice(rowStart)).not.toContain("$");
   });
 
-  test("the rows are capped at five, the main row included, then +N more", () => {
+  test("the cap applies to workers only: five are shown, the sixth is hidden, then +1 more", () => {
     const workers = Array.from({ length: 6 }, (_, i) => worker(`ses_${i}`, `role${i}`));
     const text = renderedStrings(StatusLine(props({ orchestraBadge: badge({ workers }) }))).join("");
-    expect(text).toContain("role3");
-    expect(text).not.toContain("role4");
-    expect(text).toContain("+2 more");
+    for (let i = 0; i <= 4; i++) expect(text).toContain(`role${i} `);
+    expect(text).not.toContain("role5");
+    expect(text).toContain("+1 more");
   });
 
-  test("a badge with no workers shows the main row alone, with no overflow", () => {
-    const text = renderedStrings(StatusLine(props({ orchestraBadge: badge() }))).join("");
-    expect(text).toContain("main ");
-    expect(text).not.toContain("more");
-  });
 });

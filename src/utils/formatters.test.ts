@@ -91,7 +91,6 @@ describe("abandonHint", () => {
     mode,
     title: "fixture",
     lastActivityAt: 0,
-    main: {},
     workers: [],
   });
 
