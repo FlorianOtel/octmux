@@ -1094,7 +1094,7 @@ event that never arrives.
 ### 2026-12-23--01-04 — Stage 15.15.1 — A tool call in flight keeps the subagent spinner turning
 
 **Implemented by:** Claude Code (Claude Haiku 5.5) — 2026-12-23--01-04
-**Commit(s):** (pending commit)
+**Commit(s):** `b134a81`
 
 - **Report:** a subagent row froze at `◐` after 120 s of event silence while its child was still running a long tool call. A plain row also gave no sign of what the child was doing.
 - **Cause:** the freeze rule is `now - lastActivityAt <= ACTIVITY_FREEZE_MS`. A long tool call emits no frames between its start and its end, so `lastActivityAt` ages past 120 s and the spinner halts. The v2 event translator in `src/backend/v2-events.ts` did not record which tool calls were open.
