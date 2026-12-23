@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Haiku 5.5)
-updated_at: 2026-12-19--11-25
+updated_at: 2026-12-23--01-04
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -1090,3 +1090,15 @@ event that never arrives.
 - **Follow-up limit, found in the live check:** at 22 rows the floor of 3 binds (the bound is 0), so the form still exceeds the pane. The top border and header scroll off, and the pane holds the 3 visible options, the "↓ 9 more" line, the input block and the footer. With the chrome at about 9 rows, the floor binds below 25 rows without a description (below 26 with one), and there the form can exceed the pane. The floor is kept on purpose, as the picker floor is; a pane that small needs a smaller form or a larger window. Above that threshold the invariant holds, and a test covers it.
 - **Follow-up live result (tmux window at 171x22, a 12-option single-choice form; the pane was resized with `tmux resize-window` on that window only):** the capture shows "↓ 9 more — press its number to answer" and "or type a custom answer". The form's top edge is cut off, as described above. Pipe-pane for 10 s after the form was shown gave 0 bytes, with 0 ESC[2J, 0 ESC[3J, 0 ESC[2K, 0 ESC[H and 0 ESC[1A. Entering `12` and Enter answered the hidden option (the reply read "you picked Gray").
 - **Follow-up tests:** `bun test` on the `._*`-excluded set gives 855 pass, 1 fail (the pre-existing C1.4 fixture), 856 tests. `tsc --noEmit` reports 47 errors, the baseline count.
+
+### 2026-12-23--01-04 — Stage 15.15.1 — A tool call in flight keeps the subagent spinner turning
+
+**Implemented by:** Claude Code (Claude Haiku 5.5) — 2026-12-23--01-04
+**Commit(s):** (pending commit)
+
+- **Report:** a subagent row froze at `◐` after 120 s of event silence while its child was still running a long tool call. A plain row also gave no sign of what the child was doing.
+- **Cause:** the freeze rule is `now - lastActivityAt <= ACTIVITY_FREEZE_MS`. A long tool call emits no frames between its start and its end, so `lastActivityAt` ages past 120 s and the spinner halts. The v2 event translator in `src/backend/v2-events.ts` did not record which tool calls were open.
+- **Fix:** one shared map, `childToolCalls` in `v2-events.ts`, from child session id to (call id → start time). `session.tool.input.started` and `session.tool.called` open a call; `session.tool.success` and `session.tool.failed` close it. Each non-terminal child frame emits `subagent-activity` with `toolStartedAt` set to the oldest open call's start, and omits it when no call is open. Ending a child (its terminal frame, or the parent's `subagent` result) and resetting the event state both clear that child's entry. `app.tsx` keeps `toolStartedAt: Record<string, number>` in state, updated through the pure helpers `setToolStarted` and `clearToolStarted` in `src/subagent-rows.ts`, which return the same reference when nothing changes. `StatusLine` reads that map.
+- **Row rule:** a row is active when it had activity within the last 120 s or a tool call is running. Plain rows show ` · tool <elapsed>` while a tool runs. Orchestra rows get the same spinner rule and no new text.
+- **Tests:** `bun test` over the 36 tracked test files gives 872 pass, 0 fail. The new tests are 6 in `src/backend/v2-events.test.ts`, 4 in `src/subagent-rows.test.ts`, and 5 in `src/components/StatusLine.test.ts`. `tsc --noEmit` reports 47 errors, the same count as before the change; none is on a changed line.
+- **Build:** `bash scripts/build.sh` succeeded; `dist/octmux` is ELF 64-bit x86-64. The binary is installed at `~/.local/bin/octmux` as a new inode.

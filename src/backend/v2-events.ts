@@ -301,6 +301,12 @@ export class V2EventTranslator {
   /** Parent `subagent` tool calls in flight, keyed by call id (capture §4.9). See `SubagentCall`. */
   private readonly subagentCalls = new Map<string, SubagentCall>();
 
+  /**
+   * Tool calls in flight per tracked child: child session id -> (call id -> start time), Stage 15.15.1. Feeds the
+   * `toolStartedAt` of a child's `subagent-activity`, so a row stays active while a tool runs (no frames arrive then).
+   */
+  private readonly childToolCalls = new Map<string, Map<string, number>>();
+
   /** Prompt ids this octmux minted (`recordOwnMessageID`). Their inbox echoes are suppressed (own turn). */
   private readonly ownPromptIDs = new Set<string>();
 
@@ -412,6 +418,7 @@ export class V2EventTranslator {
     this.lastSeqBySession.clear();
     this.children.clear();
     this.subagentCalls.clear();
+    this.childToolCalls.clear();
   }
 
   /**
@@ -1232,12 +1239,60 @@ export class V2EventTranslator {
     if (!this.children.has(childID)) return null;
     if (type === "session.execution.succeeded" || type === "session.execution.failed" || type === "session.execution.interrupted") {
       this.children.delete(childID);
+      this.childToolCalls.delete(childID);
       debugLog("subagent child ended childID=" + childID + " via=" + type);
       return { kind: "subagent-ended", sessionID: childID };
     }
-    const activity: ReplEvent = { kind: "subagent-activity", sessionID: childID, ts: Date.now() };
+    this.trackChildTool(type, data, childID);
+    // `toolStartedAt` is set only while a tool call of this child is in flight, so the field is absent otherwise.
+    const toolStartedAt = this.oldestToolStartedAt(childID);
+    const activity: ReplEvent = {
+      kind: "subagent-activity",
+      sessionID: childID,
+      ts: Date.now(),
+      ...(toolStartedAt !== undefined ? { toolStartedAt } : {}),
+    };
     const prompt = this.childPrompt(type, data, childID);
     return prompt === null ? activity : [activity, prompt];
+  }
+
+  /**
+   * Records a tool call of a tracked child as in flight, or removes it when it ends (Stage 15.15.1). A call starts on
+   * `session.tool.input.started`, or on `session.tool.called` when the earlier frame was missed. The first start seen
+   * for a call id is kept. A call ends on `session.tool.success` or `session.tool.failed`.
+   *
+   * @param type    The frame type.
+   * @param data    The frame's data. `id` is the call id.
+   * @param childID The child session id.
+   */
+  private trackChildTool(type: string, data: Json, childID: string): void {
+    const callID = asString(data.id);
+    if (callID === undefined) return;
+    if (type === "session.tool.input.started" || type === "session.tool.called") {
+      let calls = this.childToolCalls.get(childID);
+      if (calls === undefined) {
+        calls = new Map<string, number>();
+        this.childToolCalls.set(childID, calls);
+      }
+      if (!calls.has(callID)) calls.set(callID, Date.now());
+    } else if (type === "session.tool.success" || type === "session.tool.failed") {
+      this.childToolCalls.get(childID)?.delete(callID);
+    }
+  }
+
+  /**
+   * The start time of the oldest tool call of a child that is still in flight, or `undefined` when none is (Stage 15.15.1).
+   *
+   * @param childID The child session id.
+   */
+  private oldestToolStartedAt(childID: string): number | undefined {
+    const calls = this.childToolCalls.get(childID);
+    if (calls === undefined || calls.size === 0) return undefined;
+    let oldest: number | undefined;
+    for (const startedAt of calls.values()) {
+      if (oldest === undefined || startedAt < oldest) oldest = startedAt;
+    }
+    return oldest;
   }
 
   /**
@@ -1319,6 +1374,7 @@ export class V2EventTranslator {
     const ends: ReplEvent[] = [];
     if (childID !== undefined && this.children.has(childID)) {
       this.children.delete(childID);
+      this.childToolCalls.delete(childID);
       ends.push({ kind: "subagent-ended", sessionID: childID });
     }
     debugLog(

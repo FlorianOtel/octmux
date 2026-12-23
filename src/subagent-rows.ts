@@ -39,3 +39,27 @@ export function touchPlainRow(rows: PlainSubagentRow[], sessionID: string, ts: n
   if (!rows.some((r) => r.sessionID === sessionID)) return rows;
   return rows.map((r) => (r.sessionID === sessionID ? { ...r, lastActivityAt: ts } : r));
 }
+
+/**
+ * Records the start time of a child's oldest tool call still in flight (Stage 15.15.1). The map is shared by plain and
+ * orchestra rows, keyed by child session id. An `undefined` start removes the entry. Returns the same map when nothing
+ * changes.
+ */
+export function setToolStarted(
+  map: Record<string, number>,
+  sessionID: string,
+  startedAt: number | undefined,
+): Record<string, number> {
+  if (startedAt === undefined) return clearToolStarted(map, sessionID);
+  if (map[sessionID] === startedAt) return map;
+  return { ...map, [sessionID]: startedAt };
+}
+
+/** Removes a child's tool-in-flight entry. Returns the same map when the child has no entry. */
+export function clearToolStarted(map: Record<string, number>, sessionID: string): Record<string, number> {
+  if (!(sessionID in map)) return map;
+  // Copy, then delete the key, so the original map is left as it was.
+  const next = { ...map };
+  delete next[sessionID];
+  return next;
+}

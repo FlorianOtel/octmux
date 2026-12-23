@@ -48,7 +48,8 @@ export type ReplEvent =
   | { kind: "message-completed"; messageID: string }
   | { kind: "subagent-detected"; sessionID: string; agent: string; model: string; description?: string }
   | { kind: "subagent-ended"; sessionID: string }
-  | { kind: "subagent-activity"; sessionID: string; ts: number }
+  // `toolStartedAt` is the start of the oldest tool call still in flight in that child (Stage 15.15.1). Absent when none runs.
+  | { kind: "subagent-activity"; sessionID: string; ts: number; toolStartedAt?: number }
   | { kind: "parent-turn-end"; reason: "idle" | "aborted" | "error" }
   | { kind: "foreign-user-turn"; messageID: string; text: string }
   | { kind: "model-switched"; sessionID: string; providerID: string; modelID: string }

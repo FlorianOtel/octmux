@@ -1095,6 +1095,124 @@ describe("v2 translator: a subagent call, full sequence (§4.9; capture 2 and 3b
   });
 });
 
+// ─── Tool calls in flight in a child (Stage 15.15.1) ───
+
+/** The single `subagent-activity` an input list produced. The helper fails the test if there is not exactly one. */
+function activityOf(events: ReplEvent[]): Extract<ReplEvent, { kind: "subagent-activity" }> {
+  const found = events.filter((e) => e.kind === "subagent-activity");
+  expect(found).toHaveLength(1);
+  return found[0] as Extract<ReplEvent, { kind: "subagent-activity" }>;
+}
+
+/** Detects `CHILD` as a tracked child of `SID`, so that its later frames reach `childFrame`. */
+function trackChild(t: V2EventTranslator): void {
+  run(t, new Feed(CHILD).durable("session.created", { parentID: SID, title: "x", agent: "general" }).frames);
+}
+
+describe("v2 translator: tool calls in flight in a tracked child (Stage 15.15.1)", () => {
+  test("a tool call starting in a child puts toolStartedAt on its activity, and keeps it on later frames", () => {
+    const t = new V2EventTranslator();
+    trackChild(t);
+    const started = activityOf(run(t, new Feed(CHILD).live("session.tool.input.started", { id: CALL, name: "shell" }).frames));
+    expect(started.toolStartedAt).toEqual(expect.any(Number));
+    // A frame that is not a tool frame, while the call still runs, keeps the same start time.
+    const text = activityOf(run(t, new Feed(CHILD).live("session.text.delta", { assistantMessageID: MSG, ordinal: 0, delta: "x" }).frames));
+    expect(text.toolStartedAt).toBe(started.toolStartedAt);
+  });
+
+  test("session.tool.called alone, with its input.started missed, also starts the call", () => {
+    const t = new V2EventTranslator();
+    trackChild(t);
+    const called = activityOf(run(t, new Feed(CHILD).live("session.tool.called", { id: CALL, executed: false }).frames));
+    expect(called.toolStartedAt).toEqual(expect.any(Number));
+  });
+
+  test("success or failed of the call clears toolStartedAt, so the next activity has none", () => {
+    for (const endType of ["session.tool.success", "session.tool.failed"]) {
+      const t = new V2EventTranslator();
+      trackChild(t);
+      run(t, new Feed(CHILD).live("session.tool.input.started", { id: CALL, name: "shell" }).frames);
+      // The end frame's own activity already has no start time.
+      expect(activityOf(run(t, new Feed(CHILD).live(endType, { id: CALL, executed: true }).frames))).toEqual({
+        kind: "subagent-activity",
+        sessionID: CHILD,
+        ts: expect.any(Number),
+      });
+      const after = activityOf(run(t, new Feed(CHILD).live("session.text.delta", { assistantMessageID: MSG, ordinal: 0, delta: "x" }).frames));
+      expect(after.toolStartedAt).toBeUndefined();
+    }
+  });
+
+  test("two overlapping calls keep the oldest start while both run, and shift to the newer one when the oldest ends", async () => {
+    const CALL_A = "call_a";
+    const CALL_B = "call_b";
+    const t = new V2EventTranslator();
+    trackChild(t);
+    const a = activityOf(run(t, new Feed(CHILD).live("session.tool.input.started", { id: CALL_A, name: "shell" }).frames));
+    const aStart = a.toolStartedAt;
+    // A later start, so that the two calls can be told apart by their start times.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const b = activityOf(run(t, new Feed(CHILD).live("session.tool.input.started", { id: CALL_B, name: "shell" }).frames));
+    expect(b.toolStartedAt).toBe(aStart);
+    // The oldest call (A) ends, so the start time moves to B.
+    const aEnd = activityOf(run(t, new Feed(CHILD).live("session.tool.success", { id: CALL_A, executed: true }).frames));
+    expect(aEnd.toolStartedAt).toBeGreaterThan(aStart as number);
+    // Once B ends too, nothing is in flight.
+    const bEnd = activityOf(run(t, new Feed(CHILD).live("session.tool.success", { id: CALL_B, executed: true }).frames));
+    expect(bEnd.toolStartedAt).toBeUndefined();
+  });
+
+  test("the child's own terminal frame clears its calls, so a re-created child starts with none", () => {
+    const t = new V2EventTranslator();
+    trackChild(t);
+    run(t, new Feed(CHILD).live("session.tool.input.started", { id: CALL, name: "shell" }).frames);
+    // The child ends with its tool call still open (no success frame).
+    expect(run(t, new Feed(CHILD).durable("session.execution.succeeded", {}, 1).frames)).toEqual([
+      { kind: "subagent-ended", sessionID: CHILD },
+    ]);
+    trackChild(t);
+    const fresh = activityOf(run(t, new Feed(CHILD).live("session.text.delta", { assistantMessageID: MSG, ordinal: 0, delta: "x" }).frames));
+    expect(fresh.toolStartedAt).toBeUndefined();
+  });
+
+  test("the parent's subagent result ending the child clears its calls, so a re-created child starts with none", () => {
+    const t = new V2EventTranslator();
+    run(t, new Feed(SID).live("session.tool.input.started", { assistantMessageID: MSG, id: CALL, name: "subagent" }).frames);
+    run(t, new Feed(SID).live("session.tool.called", {
+      assistantMessageID: MSG,
+      id: CALL,
+      input: { agent: "general", description: "x", prompt: "x" },
+      executed: false,
+    }).frames);
+    trackChild(t);
+    run(t, new Feed(SID).live("session.tool.progress", { assistantMessageID: MSG, id: CALL, metadata: { sessionID: CHILD } }).frames);
+    // The child runs a tool call that never gets a result of its own.
+    run(t, new Feed(CHILD).live("session.tool.input.started", { id: "call_child", name: "shell" }).frames);
+    // The parent's subagent call ends first. Its result ends the child.
+    const ended = run(t, new Feed(SID).live("session.tool.success", {
+      assistantMessageID: MSG,
+      id: CALL,
+      content: [],
+      metadata: { sessionID: CHILD },
+      executed: false,
+    }).frames);
+    expect(ended.filter((e) => e.kind === "subagent-ended")).toEqual([{ kind: "subagent-ended", sessionID: CHILD }]);
+    trackChild(t);
+    const fresh = activityOf(run(t, new Feed(CHILD).live("session.text.delta", { assistantMessageID: MSG, ordinal: 0, delta: "x" }).frames));
+    expect(fresh.toolStartedAt).toBeUndefined();
+  });
+
+  test("resetEventState clears the child's calls too", () => {
+    const t = new V2EventTranslator();
+    trackChild(t);
+    run(t, new Feed(CHILD).live("session.tool.input.started", { id: CALL, name: "shell" }).frames);
+    t.resetEventState();
+    trackChild(t);
+    const fresh = activityOf(run(t, new Feed(CHILD).live("session.text.delta", { assistantMessageID: MSG, ordinal: 0, delta: "x" }).frames));
+    expect(fresh.toolStartedAt).toBeUndefined();
+  });
+});
+
 // ─── Compaction (C2.4b, capture §4.12) ───
 
 describe("v2 translator: compaction (§4.12; capture 3b success, capture 3 failure)", () => {

@@ -2,7 +2,14 @@
  * Tests for the plain subagent row helpers (src/subagent-rows.ts), Stage 15.11.
  */
 import { describe, expect, test } from "bun:test";
-import { removePlainRow, touchPlainRow, upsertPlainRow, type PlainSubagentRow } from "./subagent-rows.ts";
+import {
+  clearToolStarted,
+  removePlainRow,
+  setToolStarted,
+  touchPlainRow,
+  upsertPlainRow,
+  type PlainSubagentRow,
+} from "./subagent-rows.ts";
 
 const row = (sessionID: string, ts = 1): PlainSubagentRow => ({ sessionID, agent: "general", model: "p/m", lastActivityAt: ts });
 
@@ -29,5 +36,33 @@ describe("upsert of a background subagent's row (Stage 15.12)", () => {
     const refreshed = upsertPlainRow(rows, { ...row("a", 9), agent: "General", description: "Reply CAP-OK" });
     expect(refreshed[0]).toEqual({ ...row("a", 5), agent: "General", description: "Reply CAP-OK" });
     expect(upsertPlainRow(refreshed, { ...row("a", 9), agent: "General", description: "Reply CAP-OK" })).toBe(refreshed);
+  });
+});
+
+describe("tool-in-flight map shared by plain and orchestra rows (Stage 15.15.1)", () => {
+  test("setToolStarted adds an entry to an empty map, and replaces an entry with a new start time", () => {
+    const added = setToolStarted({}, "a", 100);
+    expect(added).toEqual({ a: 100 });
+    expect(setToolStarted(added, "b", 200)).toEqual({ a: 100, b: 200 });
+    expect(setToolStarted(added, "a", 150)).toEqual({ a: 150 });
+  });
+
+  test("setToolStarted returns the same map when the entry already has that start time", () => {
+    const map = { a: 100 };
+    expect(setToolStarted(map, "a", 100)).toBe(map);
+  });
+
+  test("setToolStarted with an undefined start clears the entry, and returns the same map when there is none", () => {
+    const map = { a: 100, b: 200 };
+    expect(setToolStarted(map, "a", undefined)).toEqual({ b: 200 });
+    expect(map).toEqual({ a: 100, b: 200 });
+    expect(setToolStarted(map, "zzz", undefined)).toBe(map);
+  });
+
+  test("clearToolStarted removes a present child, and returns the same map for an absent one", () => {
+    const map = { a: 100, b: 200 };
+    expect(clearToolStarted(map, "a")).toEqual({ b: 200 });
+    expect(map).toEqual({ a: 100, b: 200 });
+    expect(clearToolStarted(map, "zzz")).toBe(map);
   });
 });

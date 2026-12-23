@@ -3,7 +3,7 @@ title: "octmux orchestra consumer contract (v2): cost path, badge over the API, 
 created_at: 2026-06-03--16-50
 created_by: Claude Code (Claude Opus 4.7 1M context)
 updated_by: Claude Code (Claude Haiku 5.5)
-updated_at: 2026-12-19--10-57
+updated_at: 2026-12-23--01-04
 context: >
   Consumer-side reference for the cost display and the orchestra badge in octmux, on the OpenCode v2 backend. Mirrors
   oconona's docs/oconona--provider-contract-details.md (the provider spec) from the other end. Originally written for
@@ -212,7 +212,7 @@ When `orchestraBadge === null`, no badge renders.
 
 ### Activity indicator
 
-Each subagent row displays a glyph that rotates or freezes based on recent activity. The signal is binary: rotation when activity has been observed within the last 120 seconds, otherwise a halted frame that serves as a wedge indicator.
+Each subagent row displays a glyph that rotates or freezes based on recent activity. The signal is binary: rotation when activity has been observed within the last 120 seconds or a tool call is in flight for the row's session, otherwise a halted frame that serves as a wedge indicator.
 
 **Glyph set:** `SPINNER_GLYPHS = ['◐', '◓', '◑', '◒']` (circle-quadrant family, matching the parent CC role indicators `◒ tools` / `◓ generating`). The active frame is selected by an app-level `spinnerFrame` integer state incremented every 250 ms by a `useEffect`-scoped `setInterval`.
 
@@ -222,7 +222,7 @@ Each subagent row displays a glyph that rotates or freezes based on recent activ
 
 **Subagent rows:** `lastActivityAt` is bumped by `OrchestraWatcher.notifySubagentActivity(sessionID, ts)`, called from `applyReplEvents` when a `subagent-activity` ReplEvent arrives. That event is emitted by `filterEvent` on every global-stream `session.updated` whose `info.id` is in `trackedChildSessions`. After the in-place mutation the watcher replaces `this.badge` with a shallow clone so the emit produces a new top-level reference and React re-renders.
 
-**Freeze threshold:** `ACTIVITY_FREEZE_MS = 120_000`. Render condition: `now - lastActivityAt <= ACTIVITY_FREEZE_MS` selects the rotating glyph; otherwise the frame is held at `SPINNER_GLYPHS[0] = '◐'`.
+**Freeze threshold:** `ACTIVITY_FREEZE_MS = 120_000`. Render condition: `(now - lastActivityAt <= ACTIVITY_FREEZE_MS) || a tool call is in flight for the row's session` selects the rotating glyph; otherwise the frame is held at `SPINNER_GLYPHS[0] = '◐'`. A plain subagent row also shows ` · tool <elapsed>` while a tool call runs; orchestra row text is unchanged.
 
 **Row lifecycle:** A row appears on `notifySubagentStarted` (or on queue drain inside `_updateBadge` when the badge transitions from null to non-null with pending notifications). The spinner rotates while activity is recent and freezes at `◐` thereafter. The row drops on `notifySubagentEnded`, triggered by the brain's Task tool transitioning to `state.status === "completed"` or `"error"` (the paired-task signal in `events.ts`; see §Subagent role detection / Detection mechanism) or, as a fallback safety net, by `session.deleted` for the tracked child sessionID. `session.idle` for a tracked child is NOT a row-end signal (OC fires it on every turn pause within a subagent's task).
 

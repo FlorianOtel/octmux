@@ -150,3 +150,67 @@ describe("status line orchestra rows (Stage 15.15, final format)", () => {
   });
 
 });
+
+// ─── Tool calls in flight (Stage 15.15.1) ───
+// A running tool emits no frames, so a row with a tool in flight stays active past the 120 s silence window. The spinner
+// glyphs are `◐` (frame 0, frozen) and `◓` (frame 1, turning).
+
+describe("status line rows with a tool call in flight (Stage 15.15.1)", () => {
+  test("a plain row silent for over 120 s keeps spinning while its tool runs, and shows the elapsed time", () => {
+    const stale = plain("ses_a", "explore");
+    const text = renderedStrings(StatusLine(props({
+      plainSubagents: [{ ...stale, lastActivityAt: Date.now() - 200_000 }],
+      toolStartedAt: { ses_a: Date.now() - 192_000 },
+      spinnerFrame: 1,
+    }))).join("");
+    expect(text).toContain("◓ explore");
+    expect(text).toContain("· tool 3m 12s");
+  });
+
+  test("a plain row silent for over 120 s with no tool running stays frozen, with no elapsed text", () => {
+    const stale = plain("ses_a", "explore");
+    const text = renderedStrings(StatusLine(props({
+      plainSubagents: [{ ...stale, lastActivityAt: Date.now() - 200_000 }],
+      toolStartedAt: {},
+      spinnerFrame: 1,
+    }))).join("");
+    expect(text).toContain("◐ explore");
+    expect(text).not.toContain("◓");
+    expect(text).not.toContain("· tool");
+  });
+
+  test("an orchestra worker silent for over 120 s keeps spinning while its tool runs, with its row text unchanged", () => {
+    const stale = worker("ses_w", "planner", { lastActivityAt: Date.now() - 200_000 });
+    const text = renderedStrings(StatusLine(props({
+      orchestraBadge: badge({ workers: [stale] }),
+      toolStartedAt: { ses_w: Date.now() - 192_000 },
+      spinnerFrame: 1,
+    }))).join("");
+    expect(text).toContain("◓ planner");
+    expect(text).toContain("9m 49s");
+    // Orchestra rows never get the plain-row elapsed suffix.
+    expect(text).not.toContain("· tool");
+  });
+
+  test("an orchestra worker silent for over 120 s with no tool running stays frozen", () => {
+    const stale = worker("ses_w", "planner", { lastActivityAt: Date.now() - 200_000 });
+    const text = renderedStrings(StatusLine(props({
+      orchestraBadge: badge({ workers: [stale] }),
+      toolStartedAt: {},
+      spinnerFrame: 1,
+    }))).join("");
+    expect(text).toContain("◐ planner");
+    expect(text).not.toContain("◓");
+  });
+
+  test("a tool in flight on another child does not wake a stale row", () => {
+    const stale = plain("ses_a", "explore");
+    const text = renderedStrings(StatusLine(props({
+      plainSubagents: [{ ...stale, lastActivityAt: Date.now() - 200_000 }],
+      toolStartedAt: { ses_other: Date.now() - 1_000 },
+      spinnerFrame: 1,
+    }))).join("");
+    expect(text).toContain("◐ explore");
+    expect(text).not.toContain("· tool");
+  });
+});

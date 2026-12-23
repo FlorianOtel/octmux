@@ -1,5 +1,5 @@
 import { Text, Box } from "ink";
-import { formatTokens, contextLabel, formatOrchestraRowDetail, type OrchestraRowFields } from "../utils/formatters.ts";
+import { formatTokens, contextLabel, formatElapsedHuman, formatOrchestraRowDetail, type OrchestraRowFields } from "../utils/formatters.ts";
 import type { OrchestraBadge } from "../orchestra-watch.ts";
 import type { RagnartBadge } from "../ragnart-watch.ts";
 import type { PlainSubagentRow } from "../subagent-rows.ts";
@@ -26,20 +26,29 @@ export type StatusLineProps = {
   orchestraBadge?: OrchestraBadge;
   /** Plain subagent rows (Stage 15.11). Shown only when there is no orchestra badge. */
   plainSubagents?: PlainSubagentRow[];
+  /**
+   * Tool calls in flight per child (Stage 15.15.1): child session id -> start time of its oldest running call. A row with
+   * an entry is active even when its `lastActivityAt` is stale, because a running tool emits no frames.
+   */
+  toolStartedAt?: Record<string, number>;
   ragnartBadge?: RagnartBadge;
   sseHealth?: "ok" | "reconnecting" | "silent";
   spinnerFrame: number;
 };
 
 /**
- * One subagent row: spinner, agent, model, and the description cut to 30 characters. Shared by the orchestra rows and
- * the plain rows, so both look the same.
+ * One plain subagent row: spinner, agent, model, and the description cut to 30 characters. While a tool call of the
+ * child is in flight, the row is active and shows ` · tool <elapsed>` (Stage 15.15.1). Orchestra rows do not get the
+ * elapsed suffix: their detail text already shows the time since the worker started.
  */
 function subagentRow(
   subagent: { sessionID: string; agent: string; model: string; description?: string; lastActivityAt?: number },
   spinnerFrame: number,
+  toolStartedAt: number | undefined,
+  now: number,
 ) {
-  const agentIsActive = isRecentlyActive(subagent.lastActivityAt);
+  const toolRunning = toolStartedAt !== undefined;
+  const agentIsActive = isRecentlyActive(subagent.lastActivityAt) || toolRunning;
   const spinnerGlyph = SPINNER_GLYPHS[agentIsActive ? spinnerFrame % 4 : 0];
   const descText = subagent.description
     ? (subagent.description.length > 30 ? subagent.description.slice(0, 30) + "…" : subagent.description)
@@ -51,6 +60,7 @@ function subagentRow(
       <Text color="#d3869b">{subagent.agent}</Text>
       {subagent.model ? <Text dimColor> [{subagent.model}]</Text> : null}
       {descText ? <Text color="#d3869b">{" " + descText}</Text> : null}
+      {toolRunning ? <Text dimColor>{` · tool ${formatElapsedHuman(now - toolStartedAt)}`}</Text> : null}
     </Text>
   );
 }
@@ -80,9 +90,15 @@ function orchestraRow(key: string, role: string, spinnerActive: boolean, spinner
  * The orchestra rows of a badge, in order: one row per running subagent worker of Brain. The harness session has no
  * row. Each worker's context comes from its own figures (`used`, `limit`), and its cost is never shown.
  */
-function buildOrchestraRows(badge: NonNullable<OrchestraBadge>, spinnerFrame: number, now: number) {
+function buildOrchestraRows(
+  badge: NonNullable<OrchestraBadge>,
+  spinnerFrame: number,
+  now: number,
+  toolStartedAt: Record<string, number>,
+) {
   return badge.workers.map((worker) =>
-    orchestraRow(worker.sessionID, worker.role, isRecentlyActive(worker.lastActivityAt), spinnerFrame, {
+    // A worker with a tool call in flight counts as active, even when its last poll-observed activity is stale (Stage 15.15.1).
+    orchestraRow(worker.sessionID, worker.role, isRecentlyActive(worker.lastActivityAt) || toolStartedAt[worker.sessionID] !== undefined, spinnerFrame, {
       model: worker.model,
       activity: worker.activity,
       used: worker.used,
@@ -106,6 +122,7 @@ export function StatusLine({
   runningCost,
   orchestraBadge,
   plainSubagents = [],
+  toolStartedAt = {},
   ragnartBadge,
   sseHealth,
   spinnerFrame,
@@ -156,7 +173,9 @@ export function StatusLine({
     sseHealthBadge = <Text color="yellow"> | SSE silent</Text>;
   }
 
-  const orchestraRowList = orchestraBadge ? buildOrchestraRows(orchestraBadge, spinnerFrame, Date.now()) : [];
+  // One clock reading for every row of this render, so the elapsed times and the activity checks agree.
+  const now = Date.now();
+  const orchestraRowList = orchestraBadge ? buildOrchestraRows(orchestraBadge, spinnerFrame, now, toolStartedAt) : [];
 
   // Full status line with downward-stacked orchestra rows
 return (
@@ -185,7 +204,7 @@ return (
       )}
 
       {/* Plain subagent rows (Stage 15.11): no orchestra badge, so the same rows without the mode row */}
-      {!orchestraBadge && plainSubagents.slice(0, 5).map((subagent) => subagentRow(subagent, spinnerFrame))}
+      {!orchestraBadge && plainSubagents.slice(0, 5).map((subagent) => subagentRow(subagent, spinnerFrame, toolStartedAt[subagent.sessionID], now))}
       {!orchestraBadge && plainSubagents.length > 5 && (
         <Text color="#d3869b" dimColor>{`+${plainSubagents.length - 5} more`}</Text>
       )}

@@ -4,7 +4,14 @@ import type { Backend, CommandInfo } from "./backend/types.ts";
 import { LineEditor } from "./editor.ts";
 import { OrchestraWatcher, type OrchestraBadge } from "./orchestra-watch.ts";
 import { RagnartWatcher, type RagnartBadge } from "./ragnart-watch.ts";
-import { removePlainRow, touchPlainRow, upsertPlainRow, type PlainSubagentRow } from "./subagent-rows.ts";
+import {
+  clearToolStarted,
+  removePlainRow,
+  setToolStarted,
+  touchPlainRow,
+  upsertPlainRow,
+  type PlainSubagentRow,
+} from "./subagent-rows.ts";
 import type { TmuxNotifier } from "./tmux-notify.ts";
 import type { ReplEvent } from "./events.ts";
 import { mintUserMessageID } from "./message-id.ts";
@@ -237,6 +244,9 @@ export function App(props: AppProps) {
   // Plain subagent rows (Stage 15.11): running children, shown without an orchestra badge. Fed by the job frames
   // (Stage 15.12). Cleared on a session switch, not at turn end: a background child outlives the parent's turn.
   const [plainSubagents, setPlainSubagents] = useState<PlainSubagentRow[]>([]);
+  // Tool calls in flight per child (Stage 15.15.1): child session id -> start time of its oldest running call. One map
+  // for both row kinds. A row with an entry counts as active (its spinner turns) and a plain row shows the elapsed time.
+  const [toolStartedAt, setToolStartedAt] = useState<Record<string, number>>({});
   // The directory the session moved to (Stage 15.12, `session.moved`). The status line's project label follows it.
   // Undefined: the label is the configured server directory's name.
   const [movedDirectory, setMovedDirectory] = useState<string | undefined>(undefined);
@@ -985,10 +995,12 @@ export function App(props: AppProps) {
         }
         else if (ev.kind === "subagent-ended") {
           watcherRef.current?.notifySubagentEnded(ev.sessionID);
+          setToolStartedAt(map => clearToolStarted(map, ev.sessionID));
         }
         else if (ev.kind === "subagent-activity") {
           watcherRef.current?.notifySubagentActivity(ev.sessionID, ev.ts);
           setPlainSubagents(rows => touchPlainRow(rows, ev.sessionID, ev.ts));
+          setToolStartedAt(map => setToolStarted(map, ev.sessionID, ev.toolStartedAt));
         }
         else if (ev.kind === "plain-subagent-started") {
           const row: PlainSubagentRow = {
@@ -1002,6 +1014,7 @@ export function App(props: AppProps) {
         }
         else if (ev.kind === "plain-subagent-finished") {
           setPlainSubagents(rows => removePlainRow(rows, ev.sessionID));
+          setToolStartedAt(map => clearToolStarted(map, ev.sessionID));
         }
         else if (ev.kind === "system-message") {
           // A subagent's result or a location switch (Stage 15.11): one transcript line.
@@ -1433,6 +1446,7 @@ export function App(props: AppProps) {
     setRevertState(null); // Stage 15.6: the new session's own revert (if any) is read by the startup effect.
     // Stage 15.12: the rows and the project label belong to the session that was on screen.
     setPlainSubagents([]);
+    setToolStartedAt({});
     setMovedDirectory(undefined);
     ragnartWatcherRef.current?.setCwd(undefined); // Stage 15.16: the badge goes back to the launch folder.
     setSessionID(newID);
@@ -2171,6 +2185,7 @@ export function App(props: AppProps) {
           runningCost={runningCost}
           orchestraBadge={orchestraBadge}
           plainSubagents={plainSubagents}
+          toolStartedAt={toolStartedAt}
           ragnartBadge={ragnartBadge}
           sseHealth={sseHealth}
           spinnerFrame={spinnerFrame}
