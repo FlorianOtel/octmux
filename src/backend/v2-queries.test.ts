@@ -163,6 +163,42 @@ describe("translateHistoryV2", () => {
     expect(translateHistoryV2([user("usr_1", "")])).toEqual([]);
   });
 
+  // Stage 15.20: `files` on a user item add `[Image i: name]` / `[File i: name]` marker lines to the
+  // display text. One shared 1-based index; a missing name renders as "unnamed". The seed keeps raw text.
+  function withFiles(message: SessionMessageInfo, files: Array<{ mime: string; name?: string }>): SessionMessageInfo {
+    const attachments = files.map((f) => ({
+      data: "AAAA",
+      mime: f.mime,
+      source: { type: "inline" as const },
+      ...(f.name !== undefined ? { name: f.name } : {}),
+    }));
+    return { ...message, files: attachments } as unknown as SessionMessageInfo;
+  }
+
+  test("user item with png and pdf files appends Image/File markers with a shared index", () => {
+    const msg = withFiles(user("usr_1", "look at these"), [
+      { mime: "image/png", name: "shot.png" },
+      { mime: "application/pdf", name: "spec.pdf" },
+    ]);
+    expect(translateHistoryV2([msg])).toEqual([
+      { op: "user-input", text: "look at these\n[Image 1: shot.png]\n[File 2: spec.pdf]" },
+      { op: "seed-history", texts: ["look at these"] },
+    ]);
+  });
+
+  test("a file without a name renders as unnamed", () => {
+    const msg = withFiles(user("usr_1", "hi"), [{ mime: "image/jpeg" }]);
+    expect(translateHistoryV2([msg])).toEqual([
+      { op: "user-input", text: "hi\n[Image 1: unnamed]" },
+      { op: "seed-history", texts: ["hi"] },
+    ]);
+  });
+
+  test("a files-only user item (empty text) still emits a user-input with markers, but no seed", () => {
+    const msg = withFiles(user("usr_1", ""), [{ mime: "image/png", name: "a.png" }]);
+    expect(translateHistoryV2([msg])).toEqual([{ op: "user-input", text: "[Image 1: a.png]" }]);
+  });
+
   // Capture §4.1 and §4.2 (streaming text and reasoning) and §5a (content items). Block ids are
   // `${assistantID}:${index}`, and the content index is the order the live path must match (see the
   // ASSUMPTION note in src/backend/v2-queries.ts). v1: reasoning maps to `thinking`, text to `text`.

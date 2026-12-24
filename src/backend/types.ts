@@ -207,6 +207,8 @@ export interface BackendSession {
     metadata?: Record<string, unknown>;
     /** Stage 15.13: server delivery mode. Omitted = the server default ("steer"). */
     delivery?: "steer" | "queue";
+    /** Stage 15.20: image attachments as `data:` URIs (sent only when non-empty). */
+    files?: Array<{ uri: string; name?: string }>;
   }): Promise<void>;
 
   /**

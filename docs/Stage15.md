@@ -3,7 +3,7 @@ title: "Stage 15 — OpenCode v2 native session support, Backend seam"
 created_at: 2026-10-13--16-41
 created_by: Claude Code (Claude Haiku 5.5)
 updated_by: Claude Code (Claude Opus 5.5)
-updated_at: 2026-12-23--14-28
+updated_at: 2026-12-24--14-10
 context: >
   Operator request: octmux must support the OpenCode v2 API natively, not only
   detect it. Stage 15 is the session-level stage that Stage 14 anticipated. Stage 14
@@ -1103,3 +1103,17 @@ event that never arrives.
 - **Tests:** `bun test` over the 36 tracked test files gives 872 pass, 0 fail. The new tests are 6 in `src/backend/v2-events.test.ts`, 4 in `src/subagent-rows.test.ts`, and 5 in `src/components/StatusLine.test.ts`. `tsc --noEmit` reports 47 errors, the same count as before the change; none is on a changed line.
 - **Build:** `bash scripts/build.sh` succeeded; `dist/octmux` is ELF 64-bit x86-64. The binary is installed at `~/.local/bin/octmux` as a new inode.
 - **Mac build (AWS-MBA), cross-compiled on K11:** `bun build src/index.tsx --compile --target=bun-darwin-arm64 --outfile dist/octmux-darwin-arm64`, with the same three `--define` values as `scripts/build.sh`. Bun 1.4.2 downloads its `bun-darwin-aarch64` runtime on first use and compiles in about 4 s. The output is Mach-O 64-bit arm64, built from `68f0034`. On AWS-MBA it was ad-hoc signed (`codesign --force -s -`) and installed as a new inode at `~/.local/bin/octmux`. The operator reports that it runs as expected. A Mac without the NFS mount can be served this way; `scripts/build.sh` itself builds only for the host platform.
+
+### 2026-12-24--14-10 — Stage 15.20 — Image drop-in: pasted or dragged image paths become attachments
+
+**Implemented by:** Claude Code /brain (Opus 5.5 Brain; Haiku Actor; Sonnet Planner/Reviewer) — 2026-12-24--14-10
+**Commit(s):** `TBD`
+
+- **Problem:** a dragged or pasted image only gave its path as text. The model never saw the picture, and the prompt carried no sign that an image was attached.
+- **Change:** a new `src/image-paste.ts` parses a pasted or dragged path into an image attachment. The `LineEditor` keeps a chip registry, and each attachment is shown as `[Image #N] (/abs/path)`; the path text stays in the prompt beside the chip. `PromptInput` routes paste through `parseImagePaste` and falls back to plain text. `sendPrompt` takes `files` as data: URLs, with a 15 MB raw limit per file. History shows past attachments as `[Image N: name]` or `[File N: name]` markers in `v2-queries`; these markers are kept out of the up-arrow seed.
+- **Chip safety:** a chip resolves only when the full chip text and a matching path are both present. A recalled or stale chip, such as a `#1` that was edited or taken from history, therefore never misattaches. Matching is all-or-nothing: if any path in a paste fails to match, none is attached.
+- **Edge cases:** iTerm escaped spaces, quoted paths, `~`, and `file://` URLs (for Linux X desktops) are accepted. macOS screenshot names contain U+202F (narrow no-break space), which is handled. A nonexistent path, such as one pasted over SSH, falls through to plain text.
+- **Out of scope:** a separate key that reads the clipboard image, inline image rendering, images in tool results, and live markers for foreign-turn attachments.
+- **Tests:** 902 pass, 1 pre-existing C1.4 failure (the fixture `/var/tmp/render-this-as-markdown.md` is missing).
+- **Build:** `BUN=/opt/homebrew/bin/bun bash scripts/build.sh` succeeded; `dist/octmux` is Mach-O 64-bit arm64. The binary is installed at `~/.local/bin/octmux` as a new inode, and `--help` runs.
+- **Manual check still needed:** the server-side forwarding of `data:` attachments to the model is not yet verified. Drag a PNG into octmux and ask the model to describe it.

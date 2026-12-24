@@ -847,3 +847,101 @@ describe("block-aware paste (Stage 12)", () => {
     expect(editor.getBlockAt(0)).toBeNull();  // still no block (current state preserved)
   });
 });
+
+// ============================================================================
+// Stage 15.20 — Image chips and attachment registry
+// ============================================================================
+
+describe("image attachment chips (Stage 15.20)", () => {
+  const A = { path: "/tmp/a.png", mime: "image/png" };
+  const B = { path: "/tmp/b.jpg", mime: "image/jpeg" };
+
+  test("insertImageAttachments with one image writes a single plain chip row, not a block", () => {
+    const editor = new LineEditor();
+    editor.insertImageAttachments([A]);
+    expect(editor.getText()).toBe("[Image #1] (/tmp/a.png)");
+    expect(editor.getBlockAt(0)).toBeNull();
+    expect(editor.getAttachmentAt(1)).toEqual({ num: 1, path: "/tmp/a.png", mime: "image/png", name: "a.png" });
+  });
+
+  test("insertImageAttachments with two images writes space-joined chips numbered 1 and 2", () => {
+    const editor = new LineEditor();
+    editor.insertImageAttachments([A, B]);
+    expect(editor.getText()).toBe("[Image #1] (/tmp/a.png) [Image #2] (/tmp/b.jpg)");
+    expect(editor.getAttachmentAt(2)?.name).toBe("b.jpg");
+  });
+
+  test("getAttachmentAt returns null for an unregistered number", () => {
+    const editor = new LineEditor();
+    expect(editor.getAttachmentAt(1)).toBeNull();
+  });
+
+  test("submit with an intact chip emits exactly one attachment", () => {
+    const editor = new LineEditor();
+    editor.insertImageAttachments([A]);
+    let text: string | undefined;
+    let atts: unknown;
+    editor.on("submit", (t, a) => { text = t; atts = a; });
+    editor.enterOnLastRow();
+    expect(text).toBe("[Image #1] (/tmp/a.png)");
+    expect(atts).toEqual([{ num: 1, path: "/tmp/a.png", mime: "image/png", name: "a.png" }]);
+  });
+
+  test("deleted chip token → submit attachments [] while the path text survives", () => {
+    const editor = new LineEditor();
+    editor.insertImageAttachments([A]);
+    // Remove "[Image #1] " (11 chars) from the front; "(/tmp/a.png)" remains.
+    editor.moveLineStart();
+    for (let i = 0; i < 11; i++) editor.deleteForward();
+    expect(editor.getText()).toBe("(/tmp/a.png)");
+    let atts: unknown;
+    editor.on("submit", (_t, a) => { atts = a; });
+    editor.enterOnLastRow();
+    expect(atts).toEqual([]);
+  });
+
+  test("numbering restarts after clearBuffer", () => {
+    const editor = new LineEditor();
+    editor.insertImageAttachments([A]);
+    editor.clearBuffer();
+    expect(editor.getAttachmentAt(1)).toBeNull();
+    editor.insertImageAttachments([B]);
+    expect(editor.getText()).toBe("[Image #1] (/tmp/b.jpg)");
+    expect(editor.getAttachmentAt(1)?.path).toBe("/tmp/b.jpg");
+  });
+
+  test("numbering restarts after submit", () => {
+    const editor = new LineEditor();
+    editor.insertImageAttachments([A]);
+    editor.enterOnLastRow();
+    editor.insertImageAttachments([B]);
+    expect(editor.getText()).toBe("[Image #1] (/tmp/b.jpg)");
+    expect(editor.getAttachmentAt(1)?.path).toBe("/tmp/b.jpg");
+  });
+
+  test("stale chip recalled via histPrev submits with attachments []", () => {
+    const editor = new LineEditor();
+    editor.insertImageAttachments([A]);
+    editor.enterOnLastRow();                 // submit; registry cleared
+    editor.histPrev();                       // recall "[Image #1] (/tmp/a.png)"
+    expect(editor.getText()).toBe("[Image #1] (/tmp/a.png)");
+    let atts: unknown;
+    editor.on("submit", (_t, a) => { atts = a; });
+    editor.enterOnLastRow();
+    expect(atts).toEqual([]);
+  });
+
+  test("3a: a recalled stale #1 (/tmp/a.png) does not resolve to a new #1 (/tmp/b.jpg)", () => {
+    const editor = new LineEditor();
+    editor.insertImageAttachments([A]);
+    editor.enterOnLastRow();                 // submit #1 = a.png; registry cleared
+    editor.histPrev();                       // recall "[Image #1] (/tmp/a.png)"
+    editor.insertImageAttachments([B]);      // fresh registry: #1 = b.jpg
+    expect(editor.getAttachmentAt(1)?.path).toBe("/tmp/b.jpg");
+    expect(editor.getText()).toBe("[Image #1] (/tmp/a.png)[Image #1] (/tmp/b.jpg)");
+    let atts: unknown;
+    editor.on("submit", (_t, a) => { atts = a; });
+    editor.enterOnLastRow();
+    expect(atts).toEqual([{ num: 1, path: "/tmp/b.jpg", mime: "image/jpeg", name: "b.jpg" }]);
+  });
+});

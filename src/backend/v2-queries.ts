@@ -136,7 +136,7 @@ function toolOutputText(content: ReadonlyArray<ToolContentLike> | undefined): st
  *
  * Item-by-item mapping (capture §5a, §4.4, §4.8, §4.12). Each rule notes the v1 branch it mirrors.
  *
- * - `user` (`text`): `user-input` when the text is non-empty. The text is also collected for `seed-history`.
+ * - `user` (`text`, `files`): `user-input` when the display text is non-empty (text plus `[Image|File i: name]` marker lines). Only the raw text is collected for `seed-history`.
  *   v1: user text parts.
  * - `assistant`: for each `content` item, in index order:
  *   - `text`: `block` role `text`, partID `${assistantID}:${index}`. Skipped when empty.
@@ -211,10 +211,15 @@ export function translateHistoryV2(
       // ─── User item: its text is a top-level field (capture §5a) ───
       if (message.type === "user") {
         if (!include(message)) continue;
-        if (message.text) {
-          ops.push({ op: "user-input", text: message.text });
-          userTexts.push(message.text);
-        }
+        // Stage 15.20: each attached file gets a marker line `[Image i: name]` / `[File i: name]`
+        // (one shared 1-based index). The markers are display-only; the history seed keeps the raw text.
+        const markers = (message.files ?? []).map((f, i) => {
+          const kind = f.mime.startsWith("image/") ? "Image" : "File";
+          return `[${kind} ${i + 1}: ${f.name ?? "unnamed"}]`;
+        });
+        const displayText = [message.text, ...markers].filter((part) => part !== "").join("\n");
+        if (displayText) ops.push({ op: "user-input", text: displayText });
+        if (message.text) userTexts.push(message.text);
         continue;
       }
 

@@ -1,6 +1,7 @@
 import { useInput, Text, Box } from "ink";
 import { useReducer, useEffect, useRef } from "react";
-import type { LineEditor, Line, PastedBlock } from "../editor.ts";
+import type { LineEditor, Line, PastedBlock, ImageAttachment } from "../editor.ts";
+import { parseImagePaste } from "../image-paste.ts";
 import { handleKey } from "../keybindings.ts";
 import { expandCommands } from "../command-registry.ts";
 
@@ -8,7 +9,7 @@ type Props = {
   editor: LineEditor;
   disabled?: boolean;
   overlayOpen?: boolean;
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string, attachments?: ImageAttachment[]) => void;
   onCyclePermMode?: () => void;
   onHelp?: () => void;
   onToggleTools?: () => void;
@@ -66,7 +67,10 @@ export function PromptInput({ editor, disabled = false, overlayOpen = false, onS
       // already gated by isActive below, but the paste callback is a separate
       // path and would otherwise mutate the buffer behind the modal.
       if (disabled) return;
-      editor.insertText(text);
+      // Stage 15.20: a paste that is entirely image file paths becomes `[Image #N] (path)` chips.
+      const image = parseImagePaste(text);
+      if (image.matched) editor.insertImageAttachments(image.images);
+      else editor.insertText(text);
       // insertText emits "redraw" for the block/expand paths (wired above);
       // for sub-threshold pastes that grow the buffer height we still force a
       // repaint here to eliminate the inline-mode render-vs-scrollback

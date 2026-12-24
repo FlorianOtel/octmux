@@ -1541,4 +1541,16 @@ describe("V2Backend.session.sendPrompt metadata and delivery (Stage 15.13, /send
     await new V2Backend(BASE, CWD, client).session.sendPrompt({ sessionID: "ses_t", text: "x" });
     expect(calls[0]!.input).toEqual({ sessionID: "ses_t", text: "x" });
   });
+  // Stage 15.20: image attachments are forwarded as `files` only when non-empty.
+  test("forwards files to session.prompt when given", async () => {
+    const { client, calls } = makeFake({ "session.prompt": {} });
+    const files = [{ uri: "data:image/png;base64,AAAA", name: "a.png" }];
+    await new V2Backend(BASE, CWD, client).session.sendPrompt({ sessionID: "ses_f", text: "see", files });
+    expect(calls[0]!.input).toEqual({ sessionID: "ses_f", text: "see", files });
+  });
+  test("omits files when the list is empty", async () => {
+    const { client, calls } = makeFake({ "session.prompt": {} });
+    await new V2Backend(BASE, CWD, client).session.sendPrompt({ sessionID: "ses_f", text: "x", files: [] });
+    expect(calls[0]!.input).toEqual({ sessionID: "ses_f", text: "x" });
+  });
 });

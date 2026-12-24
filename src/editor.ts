@@ -1,4 +1,17 @@
 import { EventEmitter } from "node:events";
+import { basename } from "node:path";
+
+// ---------------------------------------------------------------------------
+// Image attachment registry entry (Stage 15.20). A chip `[Image #N] (/path)`
+// is plain prompt text; this side record is what gets sent on submit.
+// ---------------------------------------------------------------------------
+
+export type ImageAttachment = {
+  readonly num: number;     // 1-based chip number, restarts per prompt
+  readonly path: string;    // absolute, resolved path
+  readonly mime: string;
+  readonly name: string;    // basename of path
+};
 
 // ---------------------------------------------------------------------------
 // Block-aware line model: discriminated-union Line type
@@ -38,6 +51,11 @@ export class LineEditor extends EventEmitter {
   private _queueMode = false;
   private _pendingEntry: string | null = null;
   private _viewingPending = false;
+  // Image chip registry: chip number -> attachment. Cleared on submit and on
+  // clearBuffer(). History recall and drafts carry only text, so a recalled
+  // chip finds no registry entry and is submitted as plain text.
+  private _attachments = new Map<number, ImageAttachment>();
+  private _nextAttachmentNum = 1;
 
   // -----------------------------------------------------------------------
   // Public read-only accessors (for Renderer)
@@ -290,6 +308,40 @@ export class LineEditor extends EventEmitter {
     this.emit("changed");
   }
 
+  // Insert one `[Image #N] (/abs/path)` chip per image, space-separated, as
+  // plain single-line text (never a PastedBlock). Each chip registers an
+  // attachment under its number.
+  insertImageAttachments(images: ReadonlyArray<{ path: string; mime: string }>): void {
+    const chips: string[] = [];
+    for (const img of images) {
+      const num = this._nextAttachmentNum++;
+      this._attachments.set(num, { num, path: img.path, mime: img.mime, name: basename(img.path) });
+      chips.push(`[Image #${num}] (${img.path})`);
+    }
+    if (chips.length > 0) this.insertText(chips.join(" "));
+  }
+
+  getAttachmentAt(num: number): ImageAttachment | null {
+    return this._attachments.get(num) ?? null;
+  }
+
+  // Attachments whose full chip `[Image #N] (<path>)` is still present in the
+  // text, in registry (number) order. The path must match the registry entry
+  // for N, so a recalled stale chip `[Image #1] (/old.png)` does not resolve
+  // to a newer #1 `/new.png`.
+  private _resolveAttachments(text: string): ImageAttachment[] {
+    const out: ImageAttachment[] = [];
+    for (const a of this._attachments.values()) {
+      if (text.includes(`[Image #${a.num}] (${a.path})`)) out.push(a);
+    }
+    return out;
+  }
+
+  private _resetAttachments(): void {
+    this._attachments.clear();
+    this._nextAttachmentNum = 1;
+  }
+
   enterOnLastRow(): void {
     let text = this.getText();  // now expands blocks
     // A pasted block lands the cursor on a trailing empty row (so typing
@@ -302,6 +354,8 @@ export class LineEditor extends EventEmitter {
         (this.lines[this.lines.length - 1] as string).length === 0) {
       text = text.replace(/\n$/, "");
     }
+    // Resolve chips before the buffer and registry are cleared.
+    const attachments = this._resolveAttachments(text);
     if (text.trim() && !this._queueMode) {
       this.history.push(text);
       this.histIdx = -1;
@@ -310,9 +364,10 @@ export class LineEditor extends EventEmitter {
     this.lines = [""];
     this.row = 0;
     this.col = 0;
+    this._resetAttachments();
     // "changed" clears the visible buffer; "submit" only fires for non-empty input
     this.emit("changed");
-    if (text.trim()) this.emit("submit", text);
+    if (text.trim()) this.emit("submit", text, attachments);
     // Reset navigation state AFTER emit — handleSubmit reads isViewingPending()
     // during the synchronous event callback, so we reset only after it returns.
     this.histIdx = -1;
@@ -326,6 +381,7 @@ export class LineEditor extends EventEmitter {
     this.col = 0;
     this.histIdx = -1;
     this._draft = null;
+    this._resetAttachments();
     this._emitChangedAndRedraw();
   }
 

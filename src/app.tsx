@@ -1,7 +1,8 @@
 import { Box, Static, Text, useStdout, useInput, measureElement } from "ink";
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import type { Backend, CommandInfo } from "./backend/types.ts";
-import { LineEditor } from "./editor.ts";
+import { LineEditor, type ImageAttachment } from "./editor.ts";
+import { buildPromptFiles } from "./image-paste.ts";
 import { OrchestraWatcher, type OrchestraBadge } from "./orchestra-watch.ts";
 import { RagnartWatcher, type RagnartBadge } from "./ragnart-watch.ts";
 import {
@@ -259,7 +260,7 @@ export function App(props: AppProps) {
   pendingQueueRef.current = pendingQueue;
   const isGeneratingRef = useRef(false);
   isGeneratingRef.current = isGenerating;
-  const handleSubmitRef = useRef<((text: string) => Promise<void>) | null>(null);
+  const handleSubmitRef = useRef<((text: string, attachments?: ImageAttachment[]) => Promise<void>) | null>(null);
 
   const lastCtrlCRef = useRef<number>(0);
   const ctrlcTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1603,7 +1604,7 @@ export function App(props: AppProps) {
     setQuestion(null);
   }, [question, props.backend]);
 
-  const handleSubmit = useCallback(async (text: string) => {
+  const handleSubmit = useCallback(async (text: string, attachments?: ImageAttachment[]) => {
     // Stage 9.4: per-question collection. Collect one sub-Q answer at a time,
     // advancing currentSubIdx; POST only after the LAST sub-Q.
     if (question) {
@@ -1984,6 +1985,7 @@ export function App(props: AppProps) {
     // Default: send to OpenCode server
     // Queue for later if model is currently generating
     if (isGeneratingRef.current) {
+      // Stage 15.20: queued prompts keep only the text; attachments are not queued (chip text still goes).
       if (editor.isViewingPending()) {
         // User edited the queued message — replace queue instead of appending
         setPendingQueue([text]);
@@ -2018,12 +2020,22 @@ export function App(props: AppProps) {
     const sendModel = pick.model;
     if (sendModel && sendModel !== activeModel) setActiveModel(sendModel);
 
+    // Stage 15.20: read chip images from disk. A skipped file leaves its chip text as a path reference.
+    const files = attachments && attachments.length > 0
+      ? await buildPromptFiles(attachments, (name) => {
+          renderer.commitSystemMessage(
+            `[Image] "${name}" could not be attached (missing or over 15 MB) — sent as a path reference only.`,
+          );
+        })
+      : [];
+
     try {
       await props.backend.session.sendPrompt({
         sessionID,
         text,
         promptID: ownID,
         model: sendModel ?? undefined,
+        ...(files.length > 0 ? { files } : {}),
       });
     } catch (err) {
       setIsGenerating(false);
