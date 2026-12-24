@@ -1107,7 +1107,7 @@ event that never arrives.
 ### 2026-12-24--14-10 — Stage 15.20 — Image drop-in: pasted or dragged image paths become attachments
 
 **Implemented by:** Claude Code /brain (Opus 5.5 Brain; Haiku Actor; Sonnet Planner/Reviewer) — 2026-12-24--14-10
-**Commit(s):** `TBD`
+**Commit(s):** `33b7b9c`
 
 - **Problem:** a dragged or pasted image only gave its path as text. The model never saw the picture, and the prompt carried no sign that an image was attached.
 - **Change:** a new `src/image-paste.ts` parses a pasted or dragged path into an image attachment. The `LineEditor` keeps a chip registry, and each attachment is shown as `[Image #N] (/abs/path)`; the path text stays in the prompt beside the chip. `PromptInput` routes paste through `parseImagePaste` and falls back to plain text. `sendPrompt` takes `files` as data: URLs, with a 15 MB raw limit per file. History shows past attachments as `[Image N: name]` or `[File N: name]` markers in `v2-queries`; these markers are kept out of the up-arrow seed.
